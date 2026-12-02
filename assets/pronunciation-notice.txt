@@ -1,0 +1,6 @@
+Pronunciation index adapted from RivPlayer study-ipa.tsv. English-Russian
+FreeDict/WikDict 2025.11.23, Karl Bartel and Wiktionary contributors via DBnary.
+Missing IPA generated with eSpeak NG (en-gb). Russian spellings are approximate
+reading hints. Adaptation: word-level readings with part-of-speech variants in the sense index.
+https://download.freedict.org/dictionaries/eng-rus/2025.11.23/
+CC BY-SA 3.0 https://creativecommons.org/licenses/by-sa/3.0/

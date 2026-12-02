@@ -1,0 +1,186 @@
+use eframe::egui::{self, Color32, FontId, RichText, Ui};
+
+pub fn accent(ui: &Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(181, 206, 188)
+    } else {
+        Color32::from_rgb(21, 119, 105)
+    }
+}
+pub fn surface(ui: &Ui) -> egui::Frame {
+    egui::Frame::new()
+        .fill(ui.visuals().window_fill())
+        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+        .corner_radius(14)
+        .inner_margin(16)
+}
+pub fn primary(text: &str) -> egui::Button<'_> {
+    egui::Button::new(
+        RichText::new(text)
+            .size(17.)
+            .color(Color32::from_rgb(11, 40, 36)),
+    )
+    .fill(Color32::from_rgb(169, 216, 186))
+    .corner_radius(10)
+}
+pub fn rating_buttons(ui: &mut Ui) -> Option<crate::library::Rating> {
+    use crate::library::Rating;
+    let mut selected = None;
+    ui.columns(4, |cols| {
+        for (ui, (label, rating)) in cols.iter_mut().zip([
+            ("Again", Rating::Again),
+            ("Hard", Rating::Hard),
+            ("Good", Rating::Good),
+            ("Easy", Rating::Easy),
+        ]) {
+            if ui
+                .add_sized(
+                    [ui.available_width(), 52.],
+                    egui::Button::new(RichText::new(label).size(19.)),
+                )
+                .clicked()
+            {
+                selected = Some(rating);
+            }
+        }
+    });
+    selected
+}
+
+/// Short interval labels for the rating buttons: now, 5m, 3h, 2d, 3w.
+pub fn interval_text(mut secs: i64) -> String {    secs = secs.max(0);
+    if secs < 60 {
+        return "now".into();
+    }
+    let minute = secs / 60;
+    if minute < 90 {
+        return format!("{minute}m");
+    }
+    let hour = minute / 60;
+    if hour < 48 {
+        return format!("{hour}h");
+    }
+    let day = hour / 24;
+    if day < 14 {
+        return format!("{day}d");
+    }
+    format!("{}w", day / 7)
+}
+
+/// One-line anchors so every grade is a deliberate choice.
+pub fn rating_anchor(rating: crate::library::Rating) -> &'static str {
+    use crate::library::Rating;
+    match rating {
+        Rating::Again => "не вспомнил",
+        Rating::Hard => "вспомнил с трудом",
+        Rating::Good => "вспомнил",
+        Rating::Easy => "знаю как родное",
+    }
+}
+
+/// Rating buttons with the predicted interval on the first line and a
+/// Russian anchor on the second, so every grade is a deliberate choice.
+pub fn rating_buttons_intervals(
+    ui: &mut Ui,
+    items: &[(crate::library::Rating, String, String)],
+) -> Option<crate::library::Rating> {
+    let mut selected = None;
+    ui.columns(items.len().max(1), |cols| {
+        for (ui, (rating, interval, anchor)) in cols.iter_mut().zip(items) {
+            let mut job = egui::text::LayoutJob::default();
+            job.append(
+                &format!("{rating:?} · {interval}"),
+                0.,
+                egui::TextFormat::simple(
+                    FontId::proportional(16.),
+                    ui.visuals().strong_text_color(),
+                ),
+            );
+            job.append(
+                &format!("\n{anchor}"),
+                0.,
+                egui::TextFormat::simple(
+                    FontId::proportional(12.),
+                    ui.visuals().weak_text_color(),
+                ),
+            );
+            if ui
+                .add_sized([ui.available_width(), 56.], egui::Button::new(job))
+                .clicked()
+            {
+                selected = Some(*rating);
+            }
+        }
+    });
+    selected
+}
+pub fn study_number(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut u32,
+    range: std::ops::RangeInclusive<u32>,
+) {
+    ui.horizontal(|ui| {
+        ui.label(label);
+        #[cfg(target_os = "android")]
+        crate::mobile::number_field(ui, label, value, range);
+        #[cfg(not(target_os = "android"))]
+        ui.add(egui::DragValue::new(value).range(range));
+    });
+}
+pub fn field(ui: &mut Ui, label: &str, text: &mut String) -> bool {
+    ui.label(RichText::new(label).size(16.).strong());
+    #[cfg(target_os = "android")]
+    return crate::mobile::edit_field(ui, label, text, true).changed();
+    #[cfg(not(target_os = "android"))]
+    let input = egui::TextEdit::multiline(text).desired_rows(2);
+    #[cfg(not(target_os = "android"))]
+    ui.add(
+        input
+            .desired_width(f32::INFINITY)
+            .font(egui::TextStyle::Body)
+            .margin(egui::Margin::symmetric(13, 10)),
+    )
+    .changed()
+}
+pub fn configure(ctx: &egui::Context) {
+    ctx.all_styles_mut(|s| {
+        s.spacing.item_spacing = egui::vec2(9., 7.);
+        s.spacing.button_padding = egui::vec2(12., 7.);
+        s.spacing.interact_size.y = 32.;
+        for (name, size) in [
+            (egui::TextStyle::Body, 16.),
+            (egui::TextStyle::Button, 16.),
+            (egui::TextStyle::Small, 13.),
+        ] {
+            s.text_styles.insert(name, egui::FontId::proportional(size));
+        }
+        let v = &mut s.visuals;
+        for w in [
+            &mut v.widgets.inactive,
+            &mut v.widgets.hovered,
+            &mut v.widgets.active,
+            &mut v.widgets.open,
+        ] {
+            w.corner_radius = 9.into();
+        }
+        if v.dark_mode {
+            v.panel_fill = Color32::from_gray(23);
+            v.window_fill = Color32::from_gray(36);
+            v.text_edit_bg_color = Some(Color32::from_gray(25));
+            v.weak_text_color = Some(Color32::from_gray(174));
+            v.widgets.noninteractive.fg_stroke.color = Color32::from_gray(225);
+            v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1., Color32::from_gray(65));
+            for (w, c) in [
+                (&mut v.widgets.inactive, Color32::from_gray(49)),
+                (&mut v.widgets.hovered, Color32::from_gray(65)),
+                (&mut v.widgets.active, Color32::from_gray(76)),
+            ] {
+                w.bg_fill = c;
+                w.weak_bg_fill = c;
+                w.fg_stroke.color = Color32::from_gray(242);
+            }
+            v.selection.bg_fill = Color32::from_rgb(58, 84, 66);
+        }
+    });
+}

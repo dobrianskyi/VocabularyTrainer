@@ -1,0 +1,4 @@
+English subtitle frequency list from RivPlayer. Source: FrequencyWords (Hermit Dave),
+OpenSubtitles 2018, https://github.com/hermitdave/FrequencyWords/tree/525f9b560de45753a5ea01069454e72e9aa541c6/content/2018/en
+Adaptation: first 5,000 alphabetic entries (including apostrophe forms), in source order.
+CC BY-SA 4.0, https://creativecommons.org/licenses/by-sa/4.0/

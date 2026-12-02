@@ -1,0 +1,25 @@
+pkgname=vocabulary-trainer
+pkgver=0.1.0
+pkgrel=34
+pkgdesc='Offline English vocabulary trainer for words saved from RivPlayer'
+arch=('x86_64')
+depends=('glibc' 'gcc-libs' 'libglvnd' 'libxkbcommon-x11' 'libx11' 'libxcursor' 'libxi' 'libxrandr' 'wayland' 'nodejs' 'samba' 'python')
+makedepends=('cargo')
+options=('!debug' '!lto')
+source=('vocabulary-trainer.tar.gz')
+# The snapshot and its checksum are generated from the current workspace.
+sha256sums=('SKIP')
+
+build() {
+    cd "$srcdir/vocabulary-trainer"
+    VT_SYSTEM_ASSETS=/usr/share/vocabulary-trainer cargo build --release --locked
+}
+
+package() {
+    cd "$srcdir/vocabulary-trainer"
+    install -Dm755 "${CARGO_TARGET_DIR:-target}/release/vocabulary-trainer" "$pkgdir/usr/bin/vocabulary-trainer"
+    install -Dm644 -t "$pkgdir/usr/share/vocabulary-trainer" assets/examples.sqlite3 assets/translate.cjs
+    install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" assets/*-notice.txt
+    install -Dm644 packaging/arch/io.github.dobrianskyi.VocabularyTrainer.desktop \
+        "$pkgdir/usr/share/applications/io.github.dobrianskyi.VocabularyTrainer.desktop"
+}

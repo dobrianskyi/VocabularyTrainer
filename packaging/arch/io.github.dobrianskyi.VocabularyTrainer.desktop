@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=VocabularyTrainer
+Comment=Practice English with sentences from subtitles
+Exec=/usr/bin/vocabulary-trainer
+Icon=accessories-dictionary
+Categories=Education;Languages;
+Terminal=false

@@ -1,0 +1,469 @@
+use crate::library::{Entry, Library};
+use eframe::egui::{self, Color32, FontFamily, FontId, RichText, Ui};
+use std::ops::Range;
+
+pub fn fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        "Interface".into(),
+        egui::FontData::from_static(include_bytes!("../assets/interface.ttf")).into(),
+    );
+    fonts
+        .families
+        .get_mut(&FontFamily::Proportional)
+        .unwrap()
+        .insert(0, "Interface".into());
+    fonts.font_data.insert(
+        "phonetics".into(),
+        egui::FontData::from_static(include_bytes!("../assets/study-phonetics.ttf")).into(),
+    );
+    fonts
+        .families
+        .insert(FontFamily::Name("IPA".into()), vec!["phonetics".into()]);
+    ctx.set_fonts(fonts);
+}
+pub const BANDS: [(&str, Color32); 6] = [
+    ("1–1,000", Color32::from_rgb(116, 239, 145)),
+    ("1,001–2,000", Color32::from_rgb(100, 218, 255)),
+    ("2,001–3,000", Color32::from_rgb(255, 223, 107)),
+    ("3,001–4,000", Color32::from_rgb(255, 163, 103)),
+    ("4,001–5,000", Color32::from_rgb(211, 160, 255)),
+    ("Outside top 5,000", Color32::from_rgb(255, 146, 180)),
+];
+
+pub fn band_index(rank: Option<u32>) -> usize {
+    rank.filter(|r| (1..=5000).contains(r))
+        .map_or(5, |r| ((r - 1) / 1000) as usize)
+}
+pub fn part_color(pos: &str) -> Option<Color32> {
+    match pos {
+        "noun" | "proper noun" => Some(Color32::from_rgb(64, 239, 118)),
+        "verb" => Some(Color32::from_rgb(255, 80, 83)),
+        "adjective" => Some(Color32::GOLD),
+        "expression" | "phraseologicalUnit" | "proverb" => Some(Color32::from_rgb(216, 151, 255)),
+        "pronoun" => Some(Color32::from_rgb(156, 211, 206)),
+        "conjunction" => Some(Color32::from_rgb(201, 195, 173)),
+        "article" | "determiner" => Some(Color32::from_rgb(194, 196, 185)),
+        "adverb" => Some(Color32::from_rgb(239, 178, 128)),
+        "interjection" => Some(Color32::from_rgb(234, 173, 205)),
+        "preposition" | "postposition" => Some(Color32::from_rgb(155, 188, 242)),
+        "numeral" => Some(Color32::from_rgb(222, 192, 152)),
+        "particle" => Some(Color32::from_rgb(173, 187, 197)),
+        _ => None,
+    }
+}
+fn readable(color: Color32, dark: bool) -> Color32 {
+    if dark {
+        color
+    } else {
+        Color32::from_rgb(color.r() / 2, color.g() / 2, color.b() / 2)
+    }
+}
+
+pub(crate) fn english_words(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+    let mut chars = text.char_indices().peekable();
+    std::iter::from_fn(move || {
+        let (start, _) = chars.find(|(_, c)| c.is_alphabetic())?;
+        while let Some(&(_, c)) = chars.peek() {
+            let apostrophe = matches!(c, '\'' | '’')
+                && chars
+                    .clone()
+                    .nth(1)
+                    .is_some_and(|(_, next)| next.is_alphabetic());
+            if !c.is_alphabetic() && !apostrophe {
+                break;
+            }
+            chars.next();
+        }
+        Some(start..chars.peek().map_or(text.len(), |(at, _)| *at))
+    })
+}
+
+pub fn english_job<'a>(
+    lib: &'a Library,
+    text: &str,
+    target: Option<Range<usize>>,
+    size: f32,
+    visuals: &egui::Visuals,
+) -> (egui::text::LayoutJob, Vec<(&'a str, Color32)>) {
+    let mut job = egui::text::LayoutJob::default();
+    let base = egui::TextFormat::simple(FontId::proportional(size), visuals.strong_text_color());
+    let mut parts = lib.lexicon.part_spans(text).into_iter().peekable();
+    let mut key = Vec::new();
+    let mut end = 0;
+    for word in english_words(text) {
+        job.append(&text[end..word.start], 0., base.clone());
+        let rank = lib.displayed_rank(&text[word.clone()]);
+        let mut word_style = base.clone();
+        word_style.color = readable(BANDS[band_index(rank)].1, visuals.dark_mode);
+        word_style.italics = target.as_ref().is_some_and(|r| r.contains(&word.start));
+        let mut start = word.start;
+        while start < word.end {
+            while parts.peek().is_some_and(|(r, _)| r.end <= start) {
+                parts.next();
+            }
+            let mut style = word_style.clone();
+            let mut stop = word.end;
+            if let Some((r, pos)) = parts.peek() {
+                if r.contains(&start) {
+                    stop = stop.min(r.end);
+                    if let Some(color) = part_color(pos) {
+                        let ink = readable(color, visuals.dark_mode);
+                        style.underline = egui::Stroke::new(1.5, ink);
+                        if !key.contains(&(*pos, ink)) {
+                            key.push((*pos, ink));
+                        }
+                    }
+                } else {
+                    stop = stop.min(r.start);
+                }
+            }
+            job.append(&text[start..stop], 0., style);
+            start = stop;
+        }
+        end = word.end;
+    }
+    job.append(&text[end..], 0., base);
+    (job, key)
+}
+
+pub fn english(
+    ui: &mut Ui,
+    lib: &Library,
+    text: &str,
+    size: f32,
+    target: Option<Range<usize>>,
+    legend: bool,
+) {
+    let (job, key) = english_job(lib, text, target, size, ui.visuals());
+    crate::word_hover::label(ui, lib, job);
+    if legend && !key.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            for (label, ink) in key {
+                part_label(ui, label, ink);
+            }
+        });
+    }
+}
+
+pub fn reverse_prompt(
+    ui: &mut Ui,
+    lib: &Library,
+    text: &str,
+    size: f32,
+    target: Option<Range<usize>>,
+    revealed: bool,
+) {
+    let (job, _) = english_job(lib, text, target, size, ui.visuals());
+    if revealed {
+        crate::word_hover::label(ui, lib, job);
+    } else {
+        ui.add(egui::Label::new(job).wrap());
+    }
+}
+
+pub fn part_label(ui: &mut Ui, label: &str, ink: Color32) {
+    let mut job = egui::text::LayoutJob::default();
+    let mut format = egui::TextFormat::simple(FontId::proportional(13.), ui.visuals().text_color());
+    format.underline = egui::Stroke::new(1.5, ink);
+    job.append(label, 0., format);
+    ui.label(job);
+}
+
+fn russian(ui: &mut Ui, text: &str, span: Option<Range<usize>>, size: f32, color: Color32) {
+    let mut job = egui::text::LayoutJob::default();
+    let normal =
+        egui::TextFormat::simple(FontId::proportional(size), ui.visuals().strong_text_color());
+    let span = span.unwrap_or(0..0);
+    job.append(&text[..span.start], 0., normal.clone());
+    let mut focus = normal.clone();
+    focus.color = readable(color, ui.visuals().dark_mode);
+    job.append(&text[span.clone()], 0., focus);
+    job.append(&text[span.end..], 0., normal);
+    ui.add(egui::Label::new(job).wrap());
+}
+fn section(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
+    ui.add_space(9.);
+    ui.separator();
+    ui.add_space(7.);
+    ui.label(RichText::new(title).size(14.));
+    ui.add_space(3.);
+    body(ui);
+}
+pub(crate) fn band_badge(ui: &mut Ui, band: &str, color: Color32) {
+    let ink = Color32::from_gray(24);
+    let text = ui
+        .painter()
+        .layout_no_wrap(band.to_owned(), FontId::proportional(11.5), ink);
+    let size = text.size() + egui::vec2(10., 4.);
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    ui.painter().rect_filled(rect, 3., color);
+    ui.painter()
+        .galley(rect.min + egui::vec2(5., 2.), text, ink);
+}
+pub fn card(ui: &mut Ui, lib: &Library, e: &Entry, revealed: bool, hint: bool, reverse: bool) {
+    let (band, color) = BANDS[band_index(e.rank)];
+    let dark = ui.visuals().dark_mode;
+    let face = egui::Frame::new().corner_radius(12.).inner_margin(18);
+    let prompt_fill = if dark {
+        Color32::from_gray(48)
+    } else {
+        Color32::from_gray(232)
+    };
+    face.fill(prompt_fill).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            let title = if reverse {
+                "Translate into Russian"
+            } else {
+                "Translate into English"
+            };
+            ui.label(RichText::new(title).size(16.).strong());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                band_badge(ui, band, color);
+            });
+        });
+        ui.add_space(6.);
+        if e.ru.is_empty() {
+            ui.label("No practice sentence yet.");
+            ui.label(&e.meaning);
+            return;
+        }
+        let (prompt, target) = if reverse {
+            (&e.en, &e.word)
+        } else {
+            (&e.ru, &e.meaning)
+        };
+        let span = lib.lexicon.span(prompt, target, !reverse);
+        let fallback = span.is_none();
+        if reverse {
+            reverse_prompt(ui, lib, prompt, 27., span, revealed);
+        } else {
+            russian(ui, prompt, span, 27., color);
+        }
+        if fallback {
+            ui.label(RichText::new(format!("Focus on “{target}”")).color(color));
+        }
+        if hint && !revealed {
+            ui.weak(format!(
+                "First letter: {}…",
+                (if reverse { &e.meaning } else { &e.word })
+                    .chars()
+                    .next()
+                    .unwrap_or('?')
+            ));
+        }
+    });
+    if !revealed {
+        return;
+    }
+    ui.add_space(18.);
+    let answer_fill = if dark {
+        Color32::from_gray(33)
+    } else {
+        Color32::from_rgb(249, 248, 246)
+    };
+    face.fill(answer_fill)
+        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("Answer").size(16.).strong());
+            ui.add_space(6.);
+            if reverse {
+                russian(
+                    ui,
+                    &e.ru,
+                    lib.lexicon.span(&e.ru, &e.meaning, true),
+                    25.,
+                    color,
+                );
+            } else if !e.en.is_empty() {
+                english(
+                    ui,
+                    lib,
+                    &e.en,
+                    25.,
+                    lib.lexicon.span(&e.en, &e.word, false),
+                    false,
+                );
+            }
+            section(ui, "Dictionary", |ui| {
+                ui.columns(2, |cols| {
+                    let headword = egui::text::LayoutJob::simple_singleline(
+                        e.word.clone(),
+                        FontId::proportional(34.),
+                        color,
+                    );
+                    crate::word_hover::label(&mut cols[0], lib, headword);
+                    cols[1].with_layout(egui::Layout::top_down(egui::Align::RIGHT), |ui| {
+                        if let Some(ipa) = Some(&e.pronunciation)
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| lib.ipa.get(&e.word))
+                        {
+                            ui.label(
+                                RichText::new(ipa.split(" · ").next().unwrap_or(ipa))
+                                    .font(FontId::new(22., FontFamily::Name("IPA".into())))
+                                    .color(ui.visuals().strong_text_color()),
+                            );
+                        }
+                        band_badge(ui, band, color);
+                    });
+                });
+                if !e.pos.is_empty() {
+                    ui.small(match e.pos.as_str() {
+                        "phraseologicalUnit" => "expression",
+                        other => other,
+                    });
+                }
+                ui.label(RichText::new(&e.meaning).size(18.));
+                if let Some((en, ru)) = &e.dictionary_example {
+                    ui.add_space(6.);
+                    english(
+                        ui,
+                        lib,
+                        en,
+                        19.,
+                        lib.lexicon.span(en, &e.word, false),
+                        false,
+                    );
+                    ui.label(RichText::new(ru).size(16.));
+                }
+            });
+            if e.examples.iter().any(|(en, _, _)| en != &e.en) {
+                section(ui, "Examples", |ui| {
+                    for (en, ru, _) in &e.examples {
+                        if en == &e.en {
+                            continue;
+                        }
+                        english(
+                            ui,
+                            lib,
+                            en,
+                            19.,
+                            lib.lexicon.span(en, &e.word, false),
+                            false,
+                        );
+                        ui.label(RichText::new(ru).size(16.));
+                        ui.add_space(6.);
+                    }
+                });
+            }
+            if !e.context.is_empty() {
+                section(ui, "From your video", |ui| {
+                    for (en, ru) in std::iter::once((&e.context, &e.context_ru))
+                        .chain(e.other_contexts.iter().map(|(en, ru)| (en, ru)))
+                    {
+                        english(
+                            ui,
+                            lib,
+                            en,
+                            19.,
+                            lib.lexicon.span(en, &e.word, false),
+                            false,
+                        );
+                        ui.add_space(4.);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(if ru.is_empty() {
+                                    "Translation unavailable"
+                                } else {
+                                    ru
+                                })
+                                .size(17.),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(4.);
+                    }
+                });
+            }
+        });
+}
+
+pub fn statistics(ui: &mut Ui, e: &Entry) {
+    use chrono::{DateTime, Local};
+    let local = |time| {
+        DateTime::from_timestamp(time, 0)
+            .map(|d| d.with_timezone(&Local).format("%d %b %Y %H:%M").to_string())
+            .unwrap_or_default()
+    };
+    ui.add_space(6.);
+    let (direction, other) = if e.reverse {
+        ("English to Russian", "Russian to English")
+    } else {
+        ("Russian to English", "English to Russian")
+    };
+    let mut line = format!(
+        "{direction} · Study views: {}   ·   Rated: {}",
+        e.views, e.reviews
+    );
+    if let Some(last) = e.last_review {
+        line.push_str(&format!("   ·   Last: {}", local(last)));
+    }
+    if e.priority < 0 {
+        line.push_str("   ·   Paused");
+    } else if e.reviews > 0 {
+        line.push_str(&format!("   ·   Next: {}", local(e.due)));
+    }
+    ui.weak(line).on_hover_text(
+        "Study views are counted from version 0.1.0-3. Opening a preview does not count.",
+    );
+    if e.other_reviews == 0 {
+        ui.weak(format!("{other} · Not studied yet"));
+    } else {
+        let mut line = format!("{other} · Rated: {}", e.other_reviews);
+        if e.priority >= 0
+            && let Some(due) = e.other_due
+        {
+            line.push_str(&format!(" · Next: {}", local(due)));
+        }
+        ui.weak(line);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frequency_ink_is_independent_of_grammar_lines() -> anyhow::Result<()> {
+        let root = std::env::temp_dir().join(format!("vt-word-colours-{}", std::process::id()));
+        let lib = Library::open(&root)?;
+        let text = "I’m going to sell my bike. I try to avoid him… xyzzzy!";
+        let visuals = egui::Visuals::dark();
+        let focus = lib.lexicon.span(text, "avoid", false);
+        let (job, _) = english_job(&lib, text, focus, 22., &visuals);
+        assert_eq!(job.text, text);
+        let format = |sample: &str| {
+            let i = text.find(sample).unwrap();
+            &job.sections
+                .iter()
+                .find(|s| (s.byte_range.start.0..s.byte_range.end.0).contains(&i))
+                .unwrap()
+                .format
+        };
+        for (sample, band, part) in [
+            ("I’m", 0, "pronoun"),
+            ("’m", 0, "verb"),
+            ("going", 0, "expression"),
+            ("sell", 0, "verb"),
+            ("bike", 1, "noun"),
+            ("try", 0, "verb"),
+            ("avoid", 1, "verb"),
+        ] {
+            assert_eq!(format(sample).color, BANDS[band].1, "{sample}");
+            assert_eq!(
+                format(sample).underline.color,
+                part_color(part).unwrap(),
+                "{sample}"
+            );
+        }
+        assert!(format("avoid").italics);
+        assert_eq!(format("xyzzzy").color, BANDS[5].1);
+        assert_eq!(format("xyzzzy").underline, egui::Stroke::NONE);
+        assert_eq!(format("…").color, visuals.strong_text_color());
+        drop(lib);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+}
