@@ -588,6 +588,9 @@ pub struct Entry {
     pub rank: Option<u32>,
     pub credit: String,
     pub step: u8,
+    /// When the word was added (Anki's new-card order): the stored creation
+    /// time, else the first review in any direction, else the initial due.
+    pub added: i64,
 }
 #[derive(Default)]
 pub(crate) struct WordKnowledge {
@@ -1473,7 +1476,10 @@ impl Library {
             coalesce((SELECT rating IN ('Ещё раз','Again') FROM active_word_history WHERE card=c.id
                 ORDER BY reviewed DESC,seq DESC LIMIT 1),0),reverse,other_reviews,other_due,
             CASE WHEN c.reverse THEN (SELECT max(reviewed) FROM reviews WHERE card=c.id)
-                ELSE (SELECT max(reviewed) FROM reverse_reviews WHERE card=c.id) END
+                ELSE (SELECT max(reviewed) FROM reverse_reviews WHERE card=c.id) END,
+            (SELECT coalesce(json_extract(o.schedule,'$.created_at'),
+                (SELECT min(reviewed) FROM word_history WHERE card=o.id),
+                CASE WHEN o.reviews=0 THEN o.due END,0) FROM cards o WHERE o.id=c.id)
             FROM study_cards c ORDER BY priority DESC,coalesce(rank,11001),due,seq",
         )?;
         let card_steps: HashMap<String, u8> = self
@@ -1522,6 +1528,7 @@ impl Library {
                     other_reviews: r.get(15)?,
                     other_due: r.get(16)?,
                     other_last_review: r.get(17)?,
+                    added: r.get(18)?,
                     step,
                     ..Default::default()
                 })
@@ -1936,7 +1943,7 @@ impl Library {
         let candidate = scheduler(&params).evaluate(items, |_| true)?;
         let better = candidate.log_loss < current.log_loss;
         let result = format!(
-            "{}: log loss {:.4} → {:.4}",
+            "{}: log loss {:.4} to {:.4}",
             if better { "updated" } else { "kept current weights" },
             current.log_loss, candidate.log_loss
         );

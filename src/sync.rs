@@ -1577,7 +1577,7 @@ mod tests {
         sync_db(&mut pc.db, &server)?;
         sync_db(&mut phone.db, &server)?;
         let before = crate::coverage::Profile::load(&phone.db, chrono::Utc::now())?;
-        assert_eq!((before.total.learning, before.total.needs_meaning), (1, 1));
+        assert_eq!((before.total.queued, before.total.needs_meaning), (1, 1));
         let mut complete = e.clone();
         complete.meaning = "ты, вы".into();
         complete.en = "you".into();
@@ -1589,11 +1589,11 @@ mod tests {
         let a = crate::coverage::Profile::load(&pc.db, chrono::Utc::now())?;
         let b = crate::coverage::Profile::load(&phone.db, chrono::Utc::now())?;
         assert_eq!(
-            (a.total.learning, a.total.needs_meaning, a.total.covered()),
+            (a.total.queued, a.total.needs_meaning, a.total.covered()),
             (1, 0, 1)
         );
         assert_eq!(
-            (b.total.learning, b.total.needs_meaning, b.total.covered()),
+            (b.total.queued, b.total.needs_meaning, b.total.covered()),
             (1, 0, 1)
         );
         assert_eq!(pc.rows()?.len(), 1);

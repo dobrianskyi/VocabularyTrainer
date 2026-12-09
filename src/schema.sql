@@ -53,6 +53,14 @@ CREATE TABLE IF NOT EXISTS discovery_answers (
     learn INTEGER NOT NULL CHECK(learn IN (0,1)), rank INTEGER NOT NULL CHECK(rank BETWEEN 1 AND 11000),
     checked_at INTEGER NOT NULL, PRIMARY KEY(word, reverse)
 );
+-- Device-local spot checks of "I know it" answers (not synchronized): the
+-- latest result per word and direction calibrates the vocabulary estimate.
+-- A failed check also turns the Discover answer into "learn", which syncs.
+CREATE TABLE IF NOT EXISTS known_checks (
+    word TEXT NOT NULL, reverse INTEGER NOT NULL CHECK(reverse IN (0,1)),
+    remembered INTEGER NOT NULL CHECK(remembered IN (0,1)),
+    checked_at INTEGER NOT NULL, PRIMARY KEY(word, reverse)
+);
 -- Untagged historical ratings and their exact FSRS state stay on the original side.
 CREATE TABLE IF NOT EXISTS reverse_study(
     card TEXT PRIMARY KEY REFERENCES cards, schedule TEXT, due INTEGER NOT NULL DEFAULT 0,

@@ -10,22 +10,126 @@ use rusqlite::params;
 use std::collections::HashSet;
 
 
+/// Discover moves on to the next band of 1000 after this many answered words
+/// in a band; the user can keep sampling a band for a narrower estimate.
+pub(crate) const BAND_SAMPLE: usize = 50;
+pub(crate) const BANDS: usize = 11;
+
+/// FNV-1a 64: a stable pseudo-random key, identical on every device and version.
+pub(crate) fn sample_key(word: &str) -> u64 {
+    word.bytes().fold(0xcbf29ce484222325u64, |h, b| {
+        (h ^ b as u64).wrapping_mul(0x100000001b3)
+    })
+}
+/// Vocabulary words of a band (fragments and names skipped) with their ranks,
+/// in a fixed random order: whatever has been answered is a random sample.
+pub(crate) fn band_order(band: usize) -> &'static [(&'static str, u32)] {
+    static ORDER: std::sync::OnceLock<Vec<Vec<(&'static str, u32)>>> =
+        std::sync::OnceLock::new();
+    ORDER.get_or_init(|| {
+        (0..BANDS)
+            .map(|band| {
+                let mut words: Vec<_> = crate::coverage::FREQUENCY
+                    .lines()
+                    .enumerate()
+                    .skip(band * 1000)
+                    .take(1000)
+                    .filter(|(_, w)| !crate::coverage::is_excluded(w))
+                    .map(|(i, w)| (w, (i + 1) as u32))
+                    .collect();
+                words.sort_by_key(|(w, rank)| (sample_key(w), *rank));
+                words
+            })
+            .collect()
+    })
+    .get(band)
+    .map_or(&[], Vec::as_slice)
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct BandProgress {
+    pub answered: usize,
+    pub size: usize,
+}
 fn accounted(lib: &Library, reverse: bool) -> Result<HashSet<String>> {
     Ok(lib.db.prepare("SELECT word FROM cards UNION SELECT word FROM discovery_answers WHERE reverse=? OR learn=1")?
         .query_map([reverse],|r|r.get::<_,String>(0))?.map(|r| r.map(|word| crate::coverage::frequency_head(&word).to_owned())).collect::<rusqlite::Result<HashSet<_>>>()?)
 }
-fn next(lib: &Library, reverse: bool) -> Result<Option<Entry>> {
+fn progress(skipped: &HashSet<String>) -> Vec<BandProgress> {
+    (0..BANDS)
+        .map(|band| {
+            let order = band_order(band);
+            BandProgress {
+                answered: order.iter().filter(|(w, _)| skipped.contains(*w)).count(),
+                size: order.len(),
+            }
+        })
+        .collect()
+}
+/// The first band with fewer than BAND_SAMPLE answers; once every band has
+/// its sample, the first band with words left.
+pub(crate) fn auto_band(progress: &[BandProgress]) -> Option<usize> {
+    progress
+        .iter()
+        .position(|p| p.answered < BAND_SAMPLE.min(p.size))
+        .or_else(|| progress.iter().position(|p| p.answered < p.size))
+}
+fn choose_band(progress: &[BandProgress], pinned: Option<usize>) -> Option<usize> {
+    pinned
+        .filter(|&b| progress.get(b).is_some_and(|p| p.answered < p.size))
+        .or_else(|| auto_band(progress))
+}
+struct Next {
+    entry: Option<Entry>,
+    band: Option<usize>,
+    progress: Vec<BandProgress>,
+}
+fn next_in(lib: &Library, reverse: bool, pinned: Option<usize>) -> Result<Next> {
     let skipped = accounted(lib, reverse)?;
-    let knowledge = WordKnowledge::load(&lib.db)?;
-    for (i, word) in crate::coverage::FREQUENCY
-        .lines()
-        .enumerate()
+    let progress = progress(&skipped);
+    let band = choose_band(&progress, pinned);
+    let mut entry_found = None;
+    if let Some(band) = band
+        && let Some((word, rank)) = band_order(band).iter().find(|(w, _)| !skipped.contains(*w))
     {
-        if !skipped.contains(word) && !crate::coverage::is_artifact(word) {
-            return Ok(Some(entry(lib, word, (i + 1) as u32, &knowledge)?));
-        }
+        entry_found = Some(entry(lib, word, *rank, &WordKnowledge::load(&lib.db)?)?);
     }
-    Ok(None)
+    Ok(Next { entry: entry_found, band, progress })
+}
+#[cfg(test)]
+fn next(lib: &Library, reverse: bool) -> Result<Option<Entry>> {
+    Ok(next_in(lib, reverse, None)?.entry)
+}
+
+/// Up to `limit` "I know it" answers of a direction for a spot check: never
+/// checked ones first, oldest answer first; then the longest-unchecked.
+pub(crate) fn check_candidates(lib: &Library, reverse: bool, limit: usize) -> Result<Vec<(String, u32)>> {
+    let mut stmt = lib.db.prepare(
+        "SELECT d.word,d.rank FROM discovery_answers d
+         LEFT JOIN known_checks k ON k.word=d.word AND k.reverse=d.reverse
+         WHERE d.reverse=? AND d.learn=0
+         ORDER BY k.checked_at IS NOT NULL,coalesce(k.checked_at,d.checked_at),d.rank,d.word",
+    )?;
+    let rows = stmt
+        .query_map([reverse], |r| Ok((r.get::<_, String>(0)?, r.get::<_, u32>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows
+        .into_iter()
+        .filter(|(w, _)| !crate::coverage::is_excluded(w))
+        .take(limit)
+        .collect())
+}
+/// Store a spot-check result. A word that was not remembered becomes a
+/// "learn" answer with a study card, exactly as Discover's Learn button.
+pub(crate) fn record_check(lib: &Library, e: &Entry, reverse: bool, remembered: bool) -> Result<()> {
+    if !remembered {
+        record(lib, e, reverse, true)?;
+    }
+    lib.db.execute(
+        "INSERT INTO known_checks(word,reverse,remembered,checked_at) VALUES(?,?,?,?)
+         ON CONFLICT(word,reverse) DO UPDATE SET remembered=excluded.remembered,checked_at=excluded.checked_at",
+        params![e.word, reverse, remembered, Utc::now().timestamp()],
+    )?;
+    Ok(())
 }
 
 /// Every frequency item has an assessment prompt, even without a curated
@@ -193,16 +297,44 @@ pub(crate) fn record(lib: &Library, e: &Entry, reverse: bool, learn: bool) -> Re
     Ok(())
 }
 
+/// A quick test of earlier "I know it" answers; it creates no study card
+/// unless a word is not remembered.
+struct SpotCheck {
+    words: Vec<Entry>,
+    index: usize,
+    revealed: bool,
+    remembered: usize,
+}
+
 #[derive(Default)]
 pub struct Discovery {
     current: Option<Entry>,
     revealed: bool,
     reverse: bool,
     meaning_draft: String,
+    /// A band the user chose to keep sampling beyond BAND_SAMPLE answers.
+    pinned: Option<usize>,
+    band: Option<usize>,
+    progress: Vec<BandProgress>,
+    check: Option<SpotCheck>,
+    known_answers: usize,
 }
 impl Discovery {
     pub fn refresh(&mut self, lib: &Library, direction: bool) -> Result<()> {
-        let new = next(lib, direction)?;
+        let Next { entry: new, band, progress } = next_in(lib, direction, self.pinned)?;
+        if self.pinned.is_some() && band != self.pinned {
+            self.pinned = None;
+        }
+        self.band = band;
+        self.progress = progress;
+        self.known_answers = lib.db.query_row(
+            "SELECT count(*) FROM discovery_answers WHERE reverse=? AND learn=0",
+            [direction],
+            |r| r.get::<_, i64>(0),
+        )? as usize;
+        if self.reverse != direction {
+            self.check = None;
+        }
         let identity = |e: &Entry| (e.word.clone(), e.meaning.clone(), e.pos.clone());
         if self.reverse != direction
             || self.current.as_ref().map(identity) != new.as_ref().map(identity)
@@ -213,6 +345,143 @@ impl Discovery {
         }
         self.reverse = direction;
         Ok(())
+    }
+
+    fn start_check(&mut self, lib: &Library) -> Result<()> {
+        let knowledge = WordKnowledge::load(&lib.db)?;
+        let words = check_candidates(lib, self.reverse, 10)?
+            .into_iter()
+            .map(|(word, rank)| entry(lib, &word, rank, &knowledge))
+            .collect::<Result<Vec<_>>>()?;
+        self.check = Some(SpotCheck { words, index: 0, revealed: false, remembered: 0 });
+        Ok(())
+    }
+
+    /// Band being sampled, how far the sample is, and how to change band.
+    fn header(&mut self, ui: &mut Ui, lib: &Library) -> Result<bool> {
+        let mut changed = false;
+        if let Some(band) = self.band {
+            let p = self.progress[band];
+            let label = crate::coverage::band_label(band);
+            if self.pinned == Some(band) || p.answered >= BAND_SAMPLE.min(p.size) {
+                ui.label(format!(
+                    "Sampling words {label} in random order · {} of {} checked",
+                    p.answered, p.size
+                ));
+            } else {
+                ui.label(format!(
+                    "Sampling words {label} in random order · {} of {} for this band",
+                    p.answered,
+                    BAND_SAMPLE.min(p.size)
+                ));
+            }
+        }
+        ui.horizontal_wrapped(|ui| -> Result<()> {
+            let mut pinned = self.pinned;
+            let progress = self.progress.clone();
+            let name = |b: usize| {
+                let p = progress.get(b).copied().unwrap_or_default();
+                format!("{} · {}/{}", crate::coverage::band_label(b), p.answered, p.size)
+            };
+            egui::ComboBox::from_id_salt("discover-band")
+                .selected_text(pinned.map_or("Band: automatic".to_owned(), name))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut pinned, None, format!("Automatic (next band after {BAND_SAMPLE})"));
+                    for (b, p) in progress.iter().enumerate() {
+                        if p.answered < p.size {
+                            ui.selectable_value(&mut pinned, Some(b), name(b));
+                        }
+                    }
+                });
+            // Once a band has its sample Discover moves on; keep going here.
+            if pinned.is_none()
+                && let Some(band) = self.band
+                && band > 0
+                && progress[band - 1].answered < progress[band - 1].size
+                && ui
+                    .button(format!("Keep sampling {}", crate::coverage::band_label(band - 1)))
+                    .clicked()
+            {
+                pinned = Some(band - 1);
+            }
+            if pinned != self.pinned {
+                self.pinned = pinned;
+                self.current = None;
+                self.refresh(lib, self.reverse)?;
+            }
+            if self.known_answers > 0 && ui.button("Check my known words").clicked() {
+                self.start_check(lib)?;
+                changed = true;
+            }
+            Ok(())
+        })
+        .inner?;
+        Ok(changed)
+    }
+
+    fn show_check(&mut self, ui: &mut Ui, lib: &Library) -> Result<bool> {
+        let reverse = self.reverse;
+        let Some(check) = &mut self.check else {
+            return Ok(false);
+        };
+        let Some(e) = check.words.get(check.index) else {
+            ui.heading("Spot check finished");
+            if check.words.is_empty() {
+                ui.label("There are no “I know it” answers in this direction yet.");
+            } else {
+                ui.label(format!(
+                    "Remembered {} of {}. Words you did not remember were added to Study; the vocabulary estimate now uses these results.",
+                    check.remembered,
+                    check.words.len()
+                ));
+            }
+            if ui.add_sized([ui.available_width(), 52.], design::primary("Back to Discover")).clicked() {
+                self.check = None;
+                return Ok(true);
+            }
+            return Ok(false);
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.label(format!(
+                "Spot check {} of {} · words you marked “I know it”",
+                check.index + 1,
+                check.words.len()
+            ));
+            if ui.button("Stop checking").clicked() {
+                check.index = check.words.len();
+            }
+        });
+        let height = (ui.available_height() - 70.).max(48.);
+        egui::ScrollArea::vertical()
+            .id_salt(("known-check", &e.word, reverse))
+            .auto_shrink([false, false])
+            .max_height(height)
+            .show(ui, |ui| study::card(ui, lib, e, check.revealed, false, reverse, None));
+        ui.separator();
+        if !check.revealed {
+            if ui.add_sized([ui.available_width(), 52.], design::primary("Show answer")).clicked() {
+                check.revealed = true;
+            }
+            return Ok(false);
+        }
+        let mut answer = None;
+        ui.columns(2, |cols| {
+            let w = cols[0].available_width();
+            if cols[0].add_sized([w, 52.], egui::Button::new("Didn't remember")).clicked() {
+                answer = Some(false);
+            }
+            if cols[1].add_sized([w, 52.], design::primary("Remembered")).clicked() {
+                answer = Some(true);
+            }
+        });
+        if let Some(remembered) = answer {
+            record_check(lib, e, reverse, remembered)?;
+            check.remembered += usize::from(remembered);
+            check.index += 1;
+            check.revealed = false;
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     fn swap_example(&mut self, lib: &Library, direction: i8) -> Result<()> {
@@ -241,6 +510,13 @@ impl Discovery {
     }
 
     pub fn show(&mut self, ui: &mut Ui, lib: &Library) -> Result<bool> {
+        if self.check.is_some() {
+            return self.show_check(ui, lib);
+        }
+        if self.header(ui, lib)? {
+            return Ok(false);
+        }
+        ui.add_space(4.);
         let Some(e) = &self.current else {
             ui.heading("All words assessed in this direction".to_string());
             ui.label("Continue in Study to practise your saved words.");
@@ -585,13 +861,14 @@ mod coverage_tests {
             std::env::temp_dir().join(format!("vt-no-frequency-gaps-{}", std::process::id()));
         let lib = Library::open(&root)?;
         let first = next(&lib, false)?.unwrap();
-        assert_eq!((&first.word, first.rank), (&"you".to_owned(), Some(1)));
+        let (word, rank) = band_order(0)[0];
+        assert_eq!((first.word.as_str(), first.rank), (word, Some(rank)));
         let tx = lib.db.unchecked_transaction()?;
         for (i, word) in crate::coverage::FREQUENCY
             .lines()
             .take(1000)
             .enumerate()
-            .skip(1)
+            .filter(|(_, w)| *w != first.word)
         {
             tx.execute(
                 "INSERT INTO discovery_answers VALUES(?,0,0,?,1)",
@@ -599,13 +876,16 @@ mod coverage_tests {
             )?;
         }
         tx.commit()?;
-        assert_eq!(next(&lib, false)?.unwrap().rank, Some(1));
+        // Pinned to the first band, the one unchecked word there still comes.
+        assert_eq!(next_in(&lib, false, Some(0))?.entry.unwrap().rank, first.rank);
         record(&lib, &first, false, false)?;
-        assert_eq!(next(&lib, false)?.unwrap().rank, Some(1001));
+        let following = next(&lib, false)?.unwrap();
+        assert_eq!(following.word, band_order(1)[0].0);
+        assert!(following.rank.unwrap() > 1000);
         let p = crate::coverage::Profile::load(&lib.db, Utc::now())?;
         assert_eq!(p.bands[0].covered(), 1000);
         assert_eq!(p.bands[1].covered(), 0);
-        assert_eq!(next(&lib, true)?.unwrap().rank, Some(1)); // independent reverse self-assessment
+        assert_eq!(next(&lib, true)?.unwrap().rank, first.rank); // independent reverse self-assessment
         drop(lib);
         std::fs::remove_dir_all(root)?;
         Ok(())
@@ -627,7 +907,7 @@ mod coverage_tests {
         let p = crate::coverage::Profile::load(&lib.db, Utc::now())?;
         let w = p.words.iter().find(|w| w.word == e.word).unwrap();
         assert!(w.needs_meaning);
-        assert_eq!(w.status, crate::coverage::Status::Learning);
+        assert_eq!(w.status, crate::coverage::Status::Queued);
         e.meaning = "значение пользователя".into();
         e.en = e.word.clone();
         e.ru = e.meaning.clone();
@@ -637,9 +917,106 @@ mod coverage_tests {
         let p = crate::coverage::Profile::load(&lib.db, Utc::now())?;
         let w = p.words.iter().find(|w| w.word == e.word).unwrap();
         assert!(!w.needs_meaning);
-        assert_eq!(w.status, crate::coverage::Status::Learning);
+        assert_eq!(w.status, crate::coverage::Status::Queued);
         assert_eq!(p.outside.covered(), 1);
         assert_eq!(p.total.expected, 0.);
+        drop(lib);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+    #[test]
+    fn band_order_is_a_fixed_shuffle_of_the_vocabulary_in_each_band() {
+        // The key must never change: earlier answers define the sample.
+        assert_eq!(sample_key(""), 0xcbf29ce484222325);
+        assert_eq!(sample_key("a"), 0xaf63dc4c8601ec8c);
+        for band in 0..BANDS {
+            let order = band_order(band);
+            let mut sorted: Vec<_> = order.iter().map(|(_, r)| *r).collect();
+            sorted.sort();
+            let expected: Vec<_> = crate::coverage::FREQUENCY
+                .lines()
+                .enumerate()
+                .skip(band * 1000)
+                .take(1000)
+                .filter(|(_, w)| !crate::coverage::is_excluded(w))
+                .map(|(i, _)| (i + 1) as u32)
+                .collect();
+            assert_eq!(sorted, expected, "band {band}");
+            assert!(order.iter().all(|(w, r)| crate::coverage::frequency_position(w) == Some(*r as usize)));
+            assert!(order.windows(2).all(|p| sample_key(p[0].0) <= sample_key(p[1].0)));
+        }
+        // Shuffled, not in rank order, and the same on every call.
+        assert!(band_order(0).iter().take(20).any(|(_, r)| *r > 100));
+        assert_eq!(band_order(0).as_ptr(), band_order(0).as_ptr());
+        // Names and fragments are never asked.
+        assert!((0..BANDS).all(|b| band_order(b).iter().all(|(w, _)| !crate::coverage::is_excluded(w))));
+    }
+    #[test]
+    fn discover_moves_on_after_a_sample_and_can_keep_sampling_a_band() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("vt-band-sample-{}", std::process::id()));
+        let lib = Library::open(&root)?;
+        for (word, rank) in band_order(0).iter().take(BAND_SAMPLE - 1) {
+            lib.db.execute("INSERT INTO discovery_answers VALUES(?,0,0,?,1)", params![word, rank])?;
+        }
+        let n = next_in(&lib, false, None)?;
+        assert_eq!((n.band, n.progress[0].answered), (Some(0), BAND_SAMPLE - 1));
+        let (word, rank) = band_order(0)[BAND_SAMPLE - 1];
+        assert_eq!(n.entry.unwrap().word, word);
+        // A card counts as answered: Learn on a video word, for example.
+        lib.db.execute("INSERT INTO discovery_answers VALUES(?,0,1,?,1)", params![word, rank])?;
+        let n = next_in(&lib, false, None)?;
+        assert_eq!(n.band, Some(1));
+        assert_eq!(n.entry.unwrap().word, band_order(1)[0].0);
+        let n = next_in(&lib, false, Some(0))?;
+        assert_eq!(n.band, Some(0));
+        assert_eq!(n.entry.unwrap().word, band_order(0)[BAND_SAMPLE].0);
+        // The other direction keeps its own sample, except for "learn".
+        let n = next_in(&lib, true, None)?;
+        assert_eq!((n.band, n.progress[0].answered), (Some(0), 1));
+        let mut discovery = Discovery { pinned: Some(0), ..Default::default() };
+        discovery.refresh(&lib, false)?;
+        assert_eq!(discovery.band, Some(0));
+        assert_eq!(discovery.known_answers, BAND_SAMPLE - 1);
+        drop(lib);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+    #[test]
+    fn spot_check_takes_oldest_known_words_and_a_failure_creates_a_learn_card() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("vt-known-check-{}", std::process::id()));
+        let lib = Library::open(&root)?;
+        lib.db.execute(
+            "INSERT INTO discovery_answers VALUES('know',0,0,33,20),('time',0,0,62,10),
+             ('think',0,0,40,30),('think',1,0,40,5),('want',0,1,41,1)",
+            [],
+        )?;
+        let words = |reverse| -> Result<Vec<String>> {
+            Ok(check_candidates(&lib, reverse, 10)?.into_iter().map(|w| w.0).collect())
+        };
+        assert_eq!(words(false)?, ["time", "know", "think"]);
+        assert_eq!(words(true)?, ["think"]);
+        let knowledge = WordKnowledge::load(&lib.db)?;
+        let time = entry(&lib, "time", 62, &knowledge)?;
+        record_check(&lib, &time, false, true)?;
+        assert!(lib.rows()?.is_empty());
+        let know = entry(&lib, "know", 33, &knowledge)?;
+        record_check(&lib, &know, false, false)?;
+        let cards = lib.rows()?;
+        assert_eq!(cards.len(), 1);
+        assert_eq!((cards[0].word.as_str(), cards[0].reviews), ("know", 0));
+        let learn: bool = lib.db.query_row(
+            "SELECT learn FROM discovery_answers WHERE word='know' AND reverse=0", [], |r| r.get(0))?;
+        assert!(learn);
+        // Checked words go to the back; the failed one is no longer "known".
+        assert_eq!(words(false)?, ["think", "time"]);
+        let p = crate::coverage::Profile::load(&lib.db, Utc::now())?;
+        let b = &p.estimate.bands[0];
+        assert_eq!((b.checked, b.confirmed, b.claimed), (2, 1, 1));
+        assert_eq!(b.calibration, 5. / 7.);
+        // Rechecking replaces the result.
+        record_check(&lib, &time, false, true)?;
+        let checks: i64 = lib.db.query_row("SELECT count(*) FROM known_checks", [], |r| r.get(0))?;
+        assert_eq!(checks, 2);
         drop(lib);
         std::fs::remove_dir_all(root)?;
         Ok(())

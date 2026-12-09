@@ -28,11 +28,16 @@ pub fn queue(cards: &[Entry], now: i64, remaining: usize, new_remaining: usize) 
     let mut queue = learning;
     queue.extend(reviews.into_iter().take(remaining));
     let used_reviews = queue.iter().filter(|e| e.step >= 2).count();
+    // As in Anki, new cards come by priority, then in the order they were
+    // added; frequency rank does not hold back words from other sources.
+    let mut new: Vec<_> = cards
+        .iter()
+        .filter(eligible)
+        .filter(|e| e.reviews == 0 && e.due <= now)
+        .collect();
+    new.sort_by_key(|e| (-e.priority, e.added));
     queue.extend(
-        cards
-            .iter()
-            .filter(eligible)
-            .filter(|e| e.reviews == 0 && e.due <= now)
+        new.into_iter()
             .take(new_remaining.min(remaining.saturating_sub(used_reviews))),
     );
     if queue.is_empty() {
@@ -70,6 +75,24 @@ mod tests {
         let cards = [rare, unranked];
         let ids: Vec<_> = queue(&cards, 0, 10, 10).iter().map(|e| e.id.as_str()).collect();
         assert_eq!(ids, ["subtitle", "unranked"]);
+    }
+    #[test]
+    fn new_cards_follow_priority_then_the_time_they_were_added() {
+        let mut cards: Vec<_> = [("video-later", None, 30), ("discover", Some(5), 20),
+            ("video-first", None, 10), ("discover-late", Some(1), 40)]
+            .into_iter()
+            .map(|(id, rank, added)| {
+                let mut e = card(id, 0, 0, 0);
+                e.rank = rank;
+                e.added = added;
+                e
+            })
+            .collect();
+        cards[3].priority = 1;
+        let ids: Vec<_> = queue(&cards, 100, 50, 50).iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["discover-late", "video-first", "discover", "video-later"]);
+        let ids: Vec<_> = queue(&cards, 100, 50, 2).iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["discover-late", "video-first"]);
     }
     #[test]
     fn due_learning_precedes_reviews_and_new_and_ignores_limit() {

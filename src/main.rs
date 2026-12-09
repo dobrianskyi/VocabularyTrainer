@@ -796,7 +796,7 @@ impl App {
                 }).count();
                 if other > 0 {
                     ui.colored_label(egui::Color32::YELLOW, format!(
-                        "{other} reviews are due in the other direction ({}). Switch it in Settings → Practice direction.",
+                        "{other} reviews are due in the other direction ({}). Switch it in Settings, Practice direction.",
                         if self.reverse { "Russian → English" } else { "English → Russian" }
                     ));
                 }

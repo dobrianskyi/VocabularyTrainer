@@ -167,9 +167,9 @@ impl Statistics {
     }
     pub fn show(&self, ui: &mut Ui) {
         ui.heading(if self.reverse {
-            "Understanding · English → Russian"
+            "Understanding · English to Russian"
         } else {
-            "Production · Russian → English"
+            "Production · Russian to English"
         });
         design::stats_table(
             ui,
@@ -183,7 +183,7 @@ impl Statistics {
             ],
         );
         ui.weak("Coverage is per situation and direction. Confirmed now requires successful unhinted recall on two separate study days since the last Again, completed learning steps and at least 90% predicted recall. Repeated answers in one session do not establish mastery of a tense.");
-        ui.weak("Historical practice from before directions were separated remains on the Russian → English side; its original direction cannot be recovered reliably.");
+        ui.weak("Historical practice from before directions were separated remains on the Russian to English side; its original direction cannot be recovered reliably.");
         egui::ScrollArea::vertical()
             .id_salt("tense-statistics")
             .show(ui, |ui| {
