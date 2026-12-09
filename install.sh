@@ -6,7 +6,7 @@ data=${XDG_DATA_HOME:-"$HOME/.local/share"}
 base="$data/VocabularyTrainer"
 install -Dm755 target/debug/vocabulary-trainer "$base/bin/vocabulary-trainer"
 mkdir -p "$base/resources" "$data/applications"
-install -m644 assets/* "$base/resources/"
+install -m644 assets/translate.cjs "$base/resources/"
 cat > "$data/applications/io.github.dobrianskyi.VocabularyTrainer.desktop" <<EOF
 [Desktop Entry]
 Type=Application

@@ -14,7 +14,9 @@ CREATE TABLE IF NOT EXISTS lesson_examples(
 CREATE TABLE IF NOT EXISTS video_translations(
     sentence TEXT PRIMARY KEY, ru TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS study_settings (
-    id INTEGER PRIMARY KEY CHECK(id=1), daily_limit INTEGER NOT NULL CHECK(daily_limit BETWEEN 1 AND 100));
+    id INTEGER PRIMARY KEY CHECK(id=1), daily_limit INTEGER NOT NULL CHECK(daily_limit BETWEEN 1 AND 9999),
+    daily_bonus INTEGER NOT NULL DEFAULT 0, new_bonus INTEGER NOT NULL DEFAULT 0,
+    bonus_day TEXT NOT NULL DEFAULT '');
 INSERT OR IGNORE INTO study_settings(id,daily_limit) VALUES(1,20);
 CREATE INDEX IF NOT EXISTS reviews_by_date ON reviews(reviewed);
 CREATE TABLE IF NOT EXISTS dictionary_entries (
@@ -33,7 +35,8 @@ CREATE TABLE IF NOT EXISTS grammar_skill (
     tense TEXT PRIMARY KEY, difficulty REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS presentation_settings (
-    id INTEGER PRIMARY KEY CHECK(id=1), reverse INTEGER NOT NULL DEFAULT 0
+    id INTEGER PRIMARY KEY CHECK(id=1), reverse INTEGER NOT NULL DEFAULT 0,
+    frequency_goal INTEGER NOT NULL DEFAULT 1000 CHECK(frequency_goal IN (1000,2000,3000,4000,5000,6000,7000,8000,9000,10000))
 );
 INSERT OR IGNORE INTO presentation_settings(id) VALUES(1);
 
@@ -47,7 +50,7 @@ CREATE TABLE IF NOT EXISTS grammar_reviews (
 );
 CREATE TABLE IF NOT EXISTS discovery_answers (
     word TEXT NOT NULL, reverse INTEGER NOT NULL CHECK(reverse IN (0,1)),
-    learn INTEGER NOT NULL CHECK(learn IN (0,1)), rank INTEGER NOT NULL CHECK(rank BETWEEN 1 AND 5000),
+    learn INTEGER NOT NULL CHECK(learn IN (0,1)), rank INTEGER NOT NULL CHECK(rank BETWEEN 1 AND 11000),
     checked_at INTEGER NOT NULL, PRIMARY KEY(word, reverse)
 );
 -- Untagged historical ratings and their exact FSRS state stay on the original side.
@@ -66,11 +69,19 @@ CREATE TABLE IF NOT EXISTS reverse_round_plan(
     PRIMARY KEY(day,card)
 );
 -- Personalized FSRS weights shared through the sync file. An empty table
--- means FSRS-7 defaults.
+-- means Anki's FSRS-6 defaults.
 CREATE TABLE IF NOT EXISTS fsrs_weights(
     id INTEGER PRIMARY KEY CHECK(id=1), params TEXT NOT NULL,
     updated_at INTEGER NOT NULL, reviews INTEGER NOT NULL
 );
+-- Device-local FSRS options (not synchronized): whether to use personal
+-- weights and when the optimizer last ran, also when it kept the old weights.
+CREATE TABLE IF NOT EXISTS fsrs_options(
+    id INTEGER PRIMARY KEY CHECK(id=1), personalize INTEGER NOT NULL DEFAULT 1,
+    attempted_at INTEGER NOT NULL DEFAULT 0, attempted_items INTEGER NOT NULL DEFAULT 0,
+    result TEXT NOT NULL DEFAULT ''
+);
+INSERT OR IGNORE INTO fsrs_options(id) VALUES(1);
 CREATE VIEW IF NOT EXISTS word_history AS
     SELECT 0 AS reverse,rowid AS seq,* FROM reviews UNION ALL
     SELECT 1,rowid,* FROM reverse_reviews;

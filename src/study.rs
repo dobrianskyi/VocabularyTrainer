@@ -22,18 +22,24 @@ pub fn fonts(ctx: &egui::Context) {
         .insert(FontFamily::Name("IPA".into()), vec!["phonetics".into()]);
     ctx.set_fonts(fonts);
 }
-pub const BANDS: [(&str, Color32); 6] = [
+pub const BANDS: [(&str, Color32); 12] = [
     ("1–1,000", Color32::from_rgb(116, 239, 145)),
     ("1,001–2,000", Color32::from_rgb(100, 218, 255)),
     ("2,001–3,000", Color32::from_rgb(255, 223, 107)),
     ("3,001–4,000", Color32::from_rgb(255, 163, 103)),
     ("4,001–5,000", Color32::from_rgb(211, 160, 255)),
-    ("Outside top 5,000", Color32::from_rgb(255, 146, 180)),
+    ("5,001–6,000", Color32::from_rgb(255, 146, 180)),
+    ("6,001–7,000", Color32::from_rgb(116, 239, 145)),
+    ("7,001–8,000", Color32::from_rgb(100, 218, 255)),
+    ("8,001–9,000", Color32::from_rgb(255, 223, 107)),
+    ("9,001–10,000", Color32::from_rgb(255, 163, 103)),
+    ("10,001–11,000", Color32::from_rgb(211, 160, 255)),
+    ("Outside the list", Color32::from_rgb(255, 146, 180)),
 ];
 
 pub fn band_index(rank: Option<u32>) -> usize {
-    rank.filter(|r| (1..=5000).contains(r))
-        .map_or(5, |r| ((r - 1) / 1000) as usize)
+    rank.filter(|r| (1..=11000).contains(r))
+        .map_or(11, |r| ((r - 1) / 1000) as usize)
 }
 pub fn part_color(pos: &str) -> Option<Color32> {
     match pos {
@@ -201,8 +207,16 @@ pub(crate) fn band_badge(ui: &mut Ui, band: &str, color: Color32) {
     ui.painter()
         .galley(rect.min + egui::vec2(5., 2.), text, ink);
 }
-pub fn card(ui: &mut Ui, lib: &Library, e: &Entry, revealed: bool, hint: bool, reverse: bool) {
-    let (band, color) = BANDS[band_index(e.rank)];
+pub fn card(
+    ui: &mut Ui,
+    lib: &Library,
+    e: &Entry,
+    revealed: bool,
+    hint: bool,
+    reverse: bool,
+    swap: Option<&mut i8>,
+) {
+    let color = BANDS[band_index(e.rank)].1;
     let dark = ui.visuals().dark_mode;
     let face = egui::Frame::new().corner_radius(12.).inner_margin(18);
     let prompt_fill = if dark {
@@ -219,15 +233,18 @@ pub fn card(ui: &mut Ui, lib: &Library, e: &Entry, revealed: bool, hint: bool, r
                 "Translate into English"
             };
             ui.label(RichText::new(title).size(16.).strong());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                band_badge(ui, band, color);
-            });
         });
         ui.add_space(6.);
         if e.ru.is_empty() {
             ui.label("No practice sentence yet.");
             ui.label(&e.meaning);
             return;
+        }
+        if !e.word.is_empty() && !e.meaning.is_empty()
+            && crate::library::normalize(&e.en) == crate::library::normalize(&e.word)
+            && crate::library::normalize(&e.ru) == crate::library::normalize(&e.meaning)
+        {
+            ui.weak("Для этого значения пока нет примера.");
         }
         let (prompt, target) = if reverse {
             (&e.en, &e.word)
@@ -296,6 +313,38 @@ pub fn card(ui: &mut Ui, lib: &Library, e: &Entry, revealed: bool, hint: bool, r
                     );
                     crate::word_hover::label(&mut cols[0], lib, headword);
                     cols[1].with_layout(egui::Layout::top_down(egui::Align::RIGHT), |ui| {
+                        ui.horizontal(|ui| {
+                            if let Some(swap) = swap {
+                                for (direction, tooltip) in
+                                    [(1, "Next example"), (-1, "Previous example")]
+                                {
+                                    let response = ui
+                                        .add_sized([32., 32.], egui::Button::new(""))
+                                        .on_hover_text(tooltip);
+                                    let center = response.rect.center();
+                                    let dx = direction as f32;
+                                    let stroke = egui::Stroke::new(
+                                        1.8,
+                                        ui.style().interact(&response).fg_stroke.color,
+                                    );
+                                    ui.painter().line_segment(
+                                        [center - egui::vec2(7., 0.), center + egui::vec2(7., 0.)],
+                                        stroke,
+                                    );
+                                    ui.painter().line(
+                                        vec![
+                                            center + egui::vec2(dx * 2., -5.),
+                                            center + egui::vec2(dx * 7., 0.),
+                                            center + egui::vec2(dx * 2., 5.),
+                                        ],
+                                        stroke,
+                                    );
+                                    if response.clicked() {
+                                        *swap = direction;
+                                    }
+                                }
+                            }
+                        });
                         if let Some(ipa) = Some(&e.pronunciation)
                             .filter(|s| !s.is_empty())
                             .or_else(|| lib.ipa.get(&e.word))
@@ -306,7 +355,6 @@ pub fn card(ui: &mut Ui, lib: &Library, e: &Entry, revealed: bool, hint: bool, r
                                     .color(ui.visuals().strong_text_color()),
                             );
                         }
-                        band_badge(ui, band, color);
                     });
                 });
                 if !e.pos.is_empty() {
@@ -316,6 +364,9 @@ pub fn card(ui: &mut Ui, lib: &Library, e: &Entry, revealed: bool, hint: bool, r
                     });
                 }
                 ui.label(RichText::new(&e.meaning).size(18.));
+                if e.pos == "verb" {
+                    crate::verbs::show(ui, &lib.lexicon, &e.word, &e.meaning);
+                }
                 if let Some((en, ru)) = &e.dictionary_example {
                     ui.add_space(6.);
                     english(
@@ -380,7 +431,7 @@ pub fn card(ui: &mut Ui, lib: &Library, e: &Entry, revealed: bool, hint: bool, r
         });
 }
 
-pub fn statistics(ui: &mut Ui, e: &Entry) {
+pub fn statistics(ui: &mut Ui, lib: &Library, e: &Entry) {
     use chrono::{DateTime, Local};
     let local = |time| {
         DateTime::from_timestamp(time, 0)
@@ -388,37 +439,23 @@ pub fn statistics(ui: &mut Ui, e: &Entry) {
             .unwrap_or_default()
     };
     ui.add_space(6.);
-    let (direction, other) = if e.reverse {
-        ("English to Russian", "Russian to English")
+    let next = if e.priority < 0 {
+        "Paused".to_owned()
+    } else if e.reviews == 0 {
+        "Not studied yet".to_owned()
     } else {
-        ("Russian to English", "English to Russian")
+        local(e.due)
     };
-    let mut line = format!(
-        "{direction} · Study views: {}   ·   Rated: {}",
-        e.views, e.reviews
-    );
-    if let Some(last) = e.last_review {
-        line.push_str(&format!("   ·   Last: {}", local(last)));
-    }
-    if e.priority < 0 {
-        line.push_str("   ·   Paused");
-    } else if e.reviews > 0 {
-        line.push_str(&format!("   ·   Next: {}", local(e.due)));
-    }
-    ui.weak(line).on_hover_text(
-        "Study views are counted from version 0.1.0-3. Opening a preview does not count.",
-    );
-    if e.other_reviews == 0 {
-        ui.weak(format!("{other} · Not studied yet"));
-    } else {
-        let mut line = format!("{other} · Rated: {}", e.other_reviews);
-        if e.priority >= 0
-            && let Some(due) = e.other_due
-        {
-            line.push_str(&format!(" · Next: {}", local(due)));
+    egui::CollapsingHeader::new("Card information").show(ui, |ui| {
+        crate::design::stats_table(
+            ui,
+            "card-statistics",
+            &[("Ratings", e.reviews.to_string()), ("Next review", next)],
+        );
+        if let Err(error) = crate::statistics::card_info(ui, lib, e) {
+            ui.weak(error.to_string());
         }
-        ui.weak(line);
-    }
+    });
 }
 
 #[cfg(test)]
@@ -459,7 +496,7 @@ mod tests {
             );
         }
         assert!(format("avoid").italics);
-        assert_eq!(format("xyzzzy").color, BANDS[5].1);
+        assert_eq!(format("xyzzzy").color, BANDS[11].1);
         assert_eq!(format("xyzzzy").underline, egui::Stroke::NONE);
         assert_eq!(format("…").color, visuals.strong_text_color());
         drop(lib);

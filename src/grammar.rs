@@ -1,8 +1,8 @@
 use crate::design;
+use crate::library::{Memory, Rating};
 use anyhow::{Context, Result};
 use chrono::Utc;
 use eframe::egui::{self, RichText, Ui};
-use crate::library::{Memory, Rating};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -56,6 +56,9 @@ fn examples(ui: &mut Ui, lib: &crate::library::Library, item: Situation) {
         .filter(|(tense, _)| *tense == item.tense)
         .filter_map(|(_, pair)| pair.split_once('\t'))
         .collect();
+    if pairs.is_empty() {
+        return;
+    }
     let start = item.id.bytes().fold(0usize, |hash, b| {
         hash.wrapping_mul(31).wrapping_add(b as usize)
     });
@@ -64,213 +67,177 @@ fn examples(ui: &mut Ui, lib: &crate::library::Library, item: Situation) {
         ui.weak(*ru);
     }
 }
-#[derive(Default)]
-struct TopicStats {
-    attempts: i64,
-    ratings: [i64; 4],
-    due: Vec<i64>,
-}
+#[path = "grammar_statistics.rs"]
+mod statistics;
+pub use statistics::Statistics;
 
-#[derive(Default)]
-pub struct Statistics {
-    topics: std::collections::BTreeMap<&'static str, TopicStats>,
-    rated_today: i64,
-    hints_today: i64,
-    focus: Option<String>,
-}
-
-impl Statistics {
-    pub fn load(db: &Connection) -> Result<Self> {
-        let mut stats = Self::default();
-        let topics: HashMap<_, _> = situations().map(|s| (s.id, s.tense)).collect();
-        for &topic in topics.values() {
-            stats.topics.entry(topic).or_default();
-        }
-        // Aggregate reviews before joining them to the lifetime attempt counters.
-        // Older installations counted attempts before recording individual grades.
-        let mut stmt = db.prepare("WITH ratings AS (
-            SELECT prompt, sum(rating='Again') AS again, sum(rating='Hard') AS hard,
-                sum(rating='Good') AS good, sum(rating='Easy') AS easy,
-                count(*) FILTER (WHERE date(reviewed,'unixepoch','localtime')=date('now','localtime')) AS today,
-                count(*) FILTER (WHERE date(reviewed,'unixepoch','localtime')=date('now','localtime')
-                    AND json_extract(log,'$.hint_used')=1) AS hints
-            FROM grammar_reviews GROUP BY prompt
-        )
-        SELECT p.prompt,p.attempts,s.due,coalesce(r.again,0),coalesce(r.hard,0),
-               coalesce(r.good,0),coalesce(r.easy,0),coalesce(r.today,0),coalesce(r.hints,0)
-        FROM grammar_practice p LEFT JOIN grammar_schedule s USING(prompt) LEFT JOIN ratings r USING(prompt)")?;
-        let mut rows = stmt.query([])?;
-        while let Some(row) = rows.next()? {
-            let prompt: String = row.get(0)?;
-            let Some(topic) = topics.get(prompt.as_str()) else {
-                continue;
-            };
-            let entry = stats.topics.entry(topic).or_default();
-            entry.attempts += row.get::<_, i64>(1)?;
-            if let Some(due) = row.get::<_, Option<i64>>(2)? {
-                entry.due.push(due);
-            }
-            for (i, count) in entry.ratings.iter_mut().enumerate() {
-                *count += row.get::<_, i64>(3 + i)?;
-            }
-            stats.rated_today += row.get::<_, i64>(7)?;
-            stats.hints_today += row.get::<_, i64>(8)?;
-        }
-        stats.focus = db.query_row("SELECT tense FROM grammar_skill WHERE difficulty > 0.35 ORDER BY difficulty DESC, tense LIMIT 1", [], |r| r.get(0)).optional()?;
-        Ok(stats)
-    }
-
-    pub fn show(&self, ui: &mut Ui) {
-        ui.label(format!(
-            "Rated today: {}   ·   With a hint: {}",
-            self.rated_today, self.hints_today
-        ));
-        if let Some(tense) = &self.focus {
-            ui.label(format!("Needs practice: {tense}"));
-        }
-        ui.add_space(8.);
-        ui.heading("Practice by tense");
-        let now = Utc::now().timestamp();
-        egui::ScrollArea::both()
-            .id_salt("tense-statistics")
-            .show(ui, |ui| {
-                egui::Grid::new("tense-counts")
-                    .striped(true)
-                    .spacing([12., 7.])
-                    .show(ui, |ui| {
-                        for h in [
-                            "Tense", "Attempts", "Again", "Hard", "Good", "Easy", "Due now",
-                        ] {
-                            ui.strong(h);
-                        }
-                        ui.end_row();
-                        for (topic, stats) in &self.topics {
-                            ui.label(*topic);
-                            ui.label(stats.attempts.to_string());
-                            for grade in stats.ratings {
-                                ui.label(grade.to_string());
-                            }
-                            ui.label(stats.due.iter().filter(|t| **t <= now).count().to_string());
-                            ui.end_row();
-                        }
-                    });
-                if self
-                    .topics
-                    .values()
-                    .any(|s| s.attempts > s.ratings.iter().sum::<i64>())
-                {
-                    ui.weak("Attempts include practice from before grades were recorded.");
-                }
-            });
+fn prompt_key(id: &str, reverse: bool) -> String {
+    if reverse {
+        format!("en-ru::{id}")
+    } else {
+        id.into()
     }
 }
+fn original_prompt(key: &str) -> (&str, bool) {
+    key.strip_prefix("en-ru::")
+        .map_or((key, false), |id| (id, true))
+}
+fn sentence_kind(item: Situation) -> usize {
+    if item.answer.ends_with('?') {
+        2
+    } else if item
+        .answer
+        .split_whitespace()
+        .any(|w| w == "not" || w == "never" || w.contains("n't") || w.contains("n’t"))
+    {
+        1
+    } else {
+        0
+    }
+}
+const KINDS: [&str; 3] = ["Statements", "Negatives", "Questions"];
 
 #[derive(Default)]
 pub struct Drill {
     queue: VecDeque<Situation>,
+    available: Vec<Situation>,
+    introduced: HashSet<&'static str>,
+    focus: String,
+    kind: usize,
+    reverse: bool,
     total: usize,
     completed: usize,
     retries: usize,
-    missed: HashSet<&'static str>,
+    scored: HashSet<&'static str>,
     revealed: bool,
     hint: bool,
     waiting: bool,
+    rehearsal: bool,
+    preview_for: (String, bool),
+    preview_items: Vec<(Rating, String)>,
+    preview_changes: u64,
+    timed_for: String,
+    started: Option<std::time::Instant>,
 }
 
 impl Drill {
+    fn matches(&self, item: Situation) -> bool {
+        (self.focus.is_empty() || self.focus.split(" ↔ ").any(|t| t == item.tense))
+            && (self.kind == 0 || sentence_kind(item) + 1 == self.kind)
+    }
     fn start(&mut self, db: &Connection, now: i64) -> Result<()> {
-        let mut stmt = db.prepare(
-            "SELECT p.last_seen, s.due, random(), random(), json_extract(s.schedule,'$.difficulty')
-            FROM (SELECT ?1 AS prompt) i LEFT JOIN grammar_practice p USING(prompt)
-            LEFT JOIN grammar_schedule s USING(prompt)",
-        )?;
-        let difficulty: HashMap<String, f64> = db
-            .prepare("SELECT tense,difficulty FROM grammar_skill")?
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<rusqlite::Result<_>>()?;
+        let mut stmt=db.prepare("SELECT p.last_seen,s.due,s.schedule,random() FROM (SELECT ?1 AS prompt) i LEFT JOIN grammar_practice p USING(prompt) LEFT JOIN grammar_schedule s USING(prompt)")?;
         let mut due = Vec::new();
-        let mut candidates = Vec::new();
-        for item in situations() {
-            let (seen, scheduled, tie, random, phrase_difficulty) =
-                stmt.query_row([item.id], |r| {
+        let mut ahead = Vec::new();
+        let mut pools = HashMap::<&str, Vec<(i64, i64, Situation)>>::new();
+        let mut available = Vec::new();
+        for item in situations().filter(|s| self.matches(*s)) {
+            let key = prompt_key(item.id, self.reverse);
+            let (seen, time, text, tie): (i64, Option<i64>, Option<String>, i64) =
+                stmt.query_row([key], |r| {
                     Ok((
-                        r.get::<_, Option<i64>>(0)?,
-                        r.get::<_, Option<i64>>(1)?,
-                        r.get::<_, i64>(2)?,
-                        r.get::<_, i64>(3)?,
-                        r.get::<_, Option<f64>>(4)?.unwrap_or_default(),
+                        r.get::<_, Option<i64>>(0)?.unwrap_or(0),
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
                     ))
                 })?;
-            if let Some(time) = scheduled {
-                if time > now {
-                    continue;
+            if let Some(at) = time.filter(|t| *t > now) {
+                let learning = text
+                    .as_deref()
+                    .and_then(|v| serde_json::from_str::<Memory>(v).ok())
+                    .is_some_and(|m| m.step < 2);
+                if learning && at <= now + 1200 {
+                    ahead.push((at, tie, item));
                 }
-                due.push((time, tie, item, phrase_difficulty));
-            }
-            candidates.push((seen.unwrap_or(0), tie, random, item));
-        }
-        due.sort_by_key(|&(time, tie, _, _)| (time, tie));
-        candidates.sort_by_key(|&(seen, tie, _, _)| (seen, tie));
-
-        // Give each tense a pool of distinct situations. Draw from weaker
-        // tenses more often, using a fresh random order for every round.
-        let mut pools = HashMap::new();
-        let mut tickets = Vec::new();
-        for (seen, _, random, item) in candidates {
-            let pool = pools.entry(item.tense).or_insert_with(HashSet::new);
-            if pool.len() >= 12 || !pool.insert(item.family()) {
                 continue;
             }
-            let uniform = ((random as u64 >> 11) + 1) as f64 / (1u64 << 53) as f64;
-            let difficulty = difficulty.get(item.tense).copied().unwrap_or(0.35);
-            let weight = 1. + 5. * difficulty;
-            tickets.push((seen != 0, -uniform.ln() / weight, item));
-        }
-        tickets.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
-
-        let mut round = Vec::<Situation>::new();
-        // Reserve room both for overdue individual phrases and for a different
-        // situation in the weakest tense. Keep the round at six situations.
-        if let Some(hardest) = due.iter().rev().max_by(|a, b| a.3.total_cmp(&b.3)) {
-            round.push(hardest.2);
-            if let Some(oldest) = due.iter().find(|d| d.2.family() != hardest.2.family()) {
-                round.push(oldest.2);
+            available.push(item);
+            if let Some(time) = time {
+                let step = text
+                    .and_then(|v| serde_json::from_str::<Memory>(&v).ok())
+                    .map_or(0, |m| m.step);
+                due.push((u8::from(step >= 2), time, tie, item));
+            } else {
+                pools.entry(item.tense).or_default().push((seen, tie, item));
             }
         }
-        let weak_example = tickets
-            .iter()
-            .map(|t| t.2)
-            .filter(|item| round.iter().all(|s| s.family() != item.family()))
-            .filter_map(|item| {
-                difficulty
-                    .get(item.tense)
-                    .filter(|d| **d > 0.35)
-                    .map(|d| (d, item))
-            })
-            .rev()
-            .max_by(|a, b| a.0.total_cmp(b.0));
-        if let Some((_, item)) = weak_example {
-            round.push(item);
+        due.sort_by_key(|r| (r.0, r.1, r.2));
+        let mut round: Vec<Situation> = due.into_iter().take(6).map(|r| r.3).collect();
+        let mut topics = Vec::new();
+        for (topic, pool) in &mut pools {
+            pool.sort_by_key(|r| (r.0, r.1));
+            let difficulty: f64 = db
+                .query_row(
+                    "SELECT difficulty FROM grammar_skill WHERE tense=?",
+                    [prompt_key(topic, self.reverse)],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or(0.35);
+            let random: i64 = db.query_row("SELECT random()", [], |r| r.get(0))?;
+            let u = ((random as u64 >> 11) + 1) as f64 / (1u64 << 53) as f64;
+            topics.push((-u.ln() / (1. + 5. * difficulty), *topic, difficulty));
         }
-        for per_tense in [1, 3, 6] {
-            for item in tickets.iter().map(|t| t.2).chain(due.iter().map(|d| d.2)) {
+        topics.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // The weakest practised tense always returns in the next round;
+        // the remaining places stay a weighted random choice.
+        if let Some(weakest) = topics.iter().enumerate()
+            .filter(|(_, t)| t.2 > 0.35)
+            .max_by(|a, b| a.1.2.total_cmp(&b.1.2))
+            .map(|(i, _)| i)
+        {
+            let topic = topics.remove(weakest);
+            topics.insert(0, topic);
+        }
+        // Pick topics independently of bank size, and balance sentence types.
+        while round.len() < 6 {
+            let before = round.len();
+            for &(_, topic, _) in &topics {
                 if round.len() == 6 {
                     break;
                 }
-                if round.iter().any(|s| s.family() == item.family())
-                    || round.iter().filter(|s| s.tense == item.tense).count() >= per_tense
-                {
-                    continue;
-                }
-                round.push(item);
-                if per_tense == 1
-                    && round.iter().map(|s| s.tense).collect::<HashSet<_>>().len() >= 3
-                {
-                    break;
+                let pool = pools.get_mut(topic).unwrap();
+                let next = pool
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, r)| {
+                        (
+                            usize::from(sentence_kind(r.2) != round.len() % 3),
+                            round
+                                .iter()
+                                .filter(|s| {
+                                    s.tense == topic && sentence_kind(**s) == sentence_kind(r.2)
+                                })
+                                .count(),
+                            round.iter().any(|s| s.family() == r.2.family()),
+                            r.0,
+                            r.1,
+                        )
+                    })
+                    .map(|(i, _)| i);
+                if let Some(i) = next {
+                    round.push(pool.remove(i).2);
                 }
             }
+            if before == round.len() {
+                break;
+            }
         }
+        if round.is_empty() {
+            ahead.sort_by_key(|r| (r.0, r.1));
+            round.extend(ahead.into_iter().take(6).map(|r| r.2));
+            available.extend(round.iter().copied());
+        }
+        let focus = self.focus.clone();
+        let kind = self.kind;
+        let reverse = self.reverse;
         *self = Self {
+            focus,
+            kind,
+            reverse,
+            available,
+            introduced: round.iter().map(|s| s.id).collect(),
             waiting: round.is_empty(),
             total: round.len(),
             queue: round.into(),
@@ -278,34 +245,120 @@ impl Drill {
         };
         Ok(())
     }
-
+    /// Browse eligible situations while retaining every admitted review in the round.
+    fn swap(&mut self, direction: i8) {
+        let Some(current) = self.queue.front().copied() else {
+            return;
+        };
+        let indices: Vec<_> = self
+            .queue
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.tense == current.tense)
+            .map(|(i, _)| i)
+            .collect();
+        if indices.len() > 1 {
+            let mut items: Vec<_> = indices.iter().map(|i| self.queue[*i]).collect();
+            if direction < 0 {
+                items.rotate_right(1);
+            } else {
+                items.rotate_left(1);
+            }
+            for (i, item) in indices.into_iter().zip(items) {
+                self.queue[i] = item;
+            }
+        } else {
+            let mut group: Vec<_> = self
+                .available
+                .iter()
+                .copied()
+                .filter(|s| s.tense == current.tense && !self.introduced.contains(s.id))
+                .collect();
+            group.sort_by_key(|s| s.id);
+            let next = if direction < 0 {
+                group.last()
+            } else {
+                group.first()
+            };
+            let Some(next) = next.copied() else {
+                return;
+            };
+            self.queue.push_front(next);
+            self.introduced.insert(next.id);
+            self.total += 1;
+        }
+        self.revealed = false;
+        self.hint = false;
+        self.preview_for.0.clear();
+        self.timed_for = self
+            .queue
+            .front()
+            .map_or(String::new(), |s| s.id.to_owned());
+        self.started = Some(std::time::Instant::now());
+    }
+    fn start_rehearsal(&mut self, db: &Connection) -> Result<()> {
+        let mut choices = Vec::new();
+        for item in situations().filter(|s| self.matches(*s)) {
+            let tie: i64 = db.query_row("SELECT random()", [], |r| r.get(0))?;
+            choices.push((tie, item));
+        }
+        choices.sort_by_key(|r| r.0);
+        let round: Vec<_> = choices.into_iter().take(6).map(|r| r.1).collect();
+        let focus = self.focus.clone();
+        let kind = self.kind;
+        let reverse = self.reverse;
+        *self = Self {
+            focus,
+            kind,
+            reverse,
+            rehearsal: true,
+            total: round.len(),
+            introduced: round.iter().map(|s| s.id).collect(),
+            queue: round.into(),
+            ..Default::default()
+        };
+        Ok(())
+    }
     fn rate(&mut self, db: &Connection, rating: Rating) -> Result<()> {
         let item = *self.queue.front().context("No current situation")?;
+        let key = prompt_key(item.id, self.reverse);
         let again = rating == Rating::Again;
+        if self.rehearsal {
+            self.queue.pop_front();
+            if again {
+                self.queue.push_back(item);
+                self.retries += 1;
+            } else {
+                self.completed += 1;
+            }
+            self.revealed = false;
+            self.hint = false;
+            self.preview_for.0.clear();
+            self.timed_for.clear();
+            self.started = None;
+            return Ok(());
+        }
         let tx = db.unchecked_transaction()?;
         let now = Utc::now();
-        tx.execute("INSERT INTO grammar_practice(prompt,attempts,last_seen) VALUES(?,1,?) ON CONFLICT(prompt) DO UPDATE SET attempts=attempts+1,last_seen=excluded.last_seen", params![item.id,now.timestamp()])?;
+        tx.execute("INSERT INTO grammar_practice(prompt,attempts,last_seen) VALUES(?,1,?) ON CONFLICT(prompt) DO UPDATE SET attempts=attempts+1,last_seen=excluded.last_seen", params![key,now.timestamp()])?;
         let prior: Option<String> = tx
             .query_row(
                 "SELECT schedule FROM grammar_schedule WHERE prompt=?",
-                [item.id],
+                [&key],
                 |r| r.get(0),
             )
             .optional()?;
         let weights = crate::library::load_weights(db);
         let fsrs = crate::library::scheduler(&weights);
-        let state = match prior
-            .as_deref()
-            .map(|s| serde_json::from_str::<Memory>(s))
-        {
+        let state = match prior.as_deref().map(serde_json::from_str::<Memory>) {
             None => None,
             Some(Ok(memory)) => Some(memory),
             Some(Err(_)) => {
                 let rows: Vec<(String, i64, bool)> = tx
                     .prepare(
-                        "SELECT rating,reviewed,coalesce(json_extract(log,'$.hint_used'),0) FROM grammar_reviews WHERE prompt=? ORDER BY reviewed,id",
+                        "SELECT rating,reviewed,CASE WHEN coalesce(json_extract(log,'$.scheduler_version'),0)<2 THEN coalesce(json_extract(log,'$.hint_used'),0) ELSE 0 END FROM grammar_reviews WHERE prompt=? ORDER BY reviewed,id",
                     )?
-                    .query_map([item.id], |r| {
+                    .query_map([&key], |r| {
                         Ok((
                             r.get::<_, String>(0)?,
                             r.get::<_, i64>(1)?,
@@ -317,20 +370,26 @@ impl Drill {
                 for (label, time, hinted) in rows {
                     history.push((time, crate::library::rating_label(&label)?, hinted));
                 }
-                Some(crate::library::rebuild_memory(&fsrs, 0.9, &history, item.id).0)
+                Some(crate::library::rebuild_memory(&fsrs, 0.9, &history, &key).0)
             }
         };
-        let seed = format!("{}:{}:{rating:?}", item.id, now.timestamp());
+        let seed = format!("{}:{}:{rating:?}", key, now.timestamp());
         let (memory, due, mut log) =
             crate::library::schedule_review(&fsrs, state, now, rating, self.hint, 0.9, &seed)?;
         tx.execute(
             "INSERT INTO grammar_schedule(prompt,schedule,due) VALUES(?,?,?)
             ON CONFLICT(prompt) DO UPDATE SET schedule=excluded.schedule,due=excluded.due",
-            params![item.id, serde_json::to_string(&memory)?, due],
+            params![key, serde_json::to_string(&memory)?, due],
         )?;
+        let previous_ms: i64 = tx.query_row("SELECT coalesce(max(coalesce(json_extract(log,'$.reviewed_ms'),reviewed*1000)),0) FROM grammar_reviews WHERE prompt=?", [&key], |r| r.get(0))?;
+        log["reverse"] = self.reverse.into();
+        log["reviewed_ms"] = now.timestamp_millis().max(previous_ms + 1).into();
+        if let Some(start) = self.started {
+            log["duration_ms"] = (start.elapsed().as_millis().min(60_000) as u64).into();
+        }
         // An immediate retry still schedules the phrase, but the tense score
         // measures the first attempt at each situation in this round.
-        if !self.missed.contains(item.id) {
+        if !self.scored.contains(item.id) {
             let signal: f64 = match rating {
                 Rating::Again => 1.0,
                 Rating::Hard => 0.75,
@@ -342,15 +401,16 @@ impl Drill {
             } else {
                 signal
             };
-            log["topic"] = item.tense.into();
+            log["topic"] = prompt_key(item.tense, self.reverse).into();
+            log["reverse"] = self.reverse.into();
             log["skill_signal"] = signal.into();
-            tx.execute("INSERT INTO grammar_skill(tense,difficulty) VALUES(?1,0.75*0.35+0.25*?2) ON CONFLICT(tense) DO UPDATE SET difficulty=0.75*difficulty+0.25*?2",params![item.tense,signal])?;
+            tx.execute("INSERT INTO grammar_skill(tense,difficulty) VALUES(?1,0.75*0.35+0.25*?2) ON CONFLICT(tense) DO UPDATE SET difficulty=0.75*difficulty+0.25*?2",params![prompt_key(item.tense,self.reverse),signal])?;
         }
         tx.execute(
             "INSERT INTO grammar_reviews(id,prompt,rating,reviewed,due,log)
             VALUES(lower(hex(randomblob(16))),?,?,?,?,?)",
             params![
-                item.id,
+                key,
                 format!("{rating:?}"),
                 now.timestamp(),
                 due,
@@ -358,19 +418,73 @@ impl Drill {
             ],
         )?;
         tx.commit()?;
-        if again {
-            self.missed.insert(item.id);
-        }
+        self.scored.insert(item.id);
         self.queue.pop_front();
+        self.preview_for.0.clear();
+        self.timed_for.clear();
+        self.started = None;
         if again {
             self.retries += 1;
-            self.queue.insert(2.min(self.queue.len()), item);
+        }
+        if memory.step < 2 {
+            self.queue.push_back(item);
         } else {
             self.completed += 1;
         }
         self.revealed = false;
         self.hint = false;
         Ok(())
+    }
+
+    fn ready_front(&mut self, db: &Connection, now: i64) -> Result<bool> {
+        if self.rehearsal {
+            return Ok(!self.queue.is_empty());
+        }
+        if self
+            .queue
+            .front()
+            .is_some_and(|item| item.id == self.timed_for)
+        {
+            return Ok(true);
+        }
+        let mut ready = Vec::new();
+        let mut ahead = Vec::new();
+        for (i, item) in self.queue.iter().enumerate() {
+            let key = prompt_key(item.id, self.reverse);
+            let stored: Option<(String, i64)> = db
+                .query_row(
+                    "SELECT schedule,due FROM grammar_schedule WHERE prompt=?",
+                    [&key],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            if let Some((text, due)) = stored {
+                let memory: Memory = serde_json::from_str(&text)?;
+                if due <= now {
+                    ready.push((u8::from(memory.step >= 2), due, i));
+                } else if memory.step < 2 && due <= now + 1200 {
+                    ahead.push((due, i));
+                }
+            } else {
+                ready.push((2, 0, i));
+            }
+        }
+        ready.sort();
+        ahead.sort();
+        let selected = ready
+            .first()
+            .map(|x| x.2)
+            .or_else(|| ahead.first().map(|x| x.1));
+        if let Some(i) = selected {
+            if i != 0 {
+                let item = self.queue.remove(i).unwrap();
+                self.queue.push_front(item);
+                self.hide_answer();
+            }
+            Ok(true)
+        } else {
+            Ok(false)
+        }
     }
 
     pub fn hide_answer(&mut self) {
@@ -384,9 +498,81 @@ impl Drill {
         reverse: bool,
     ) -> Result<()> {
         let db = &lib.db;
-        let Some(item) = self.queue.front().copied() else {
-            if self.waiting {
-                ui.heading("You’re up to date");
+        if self.reverse != reverse {
+            let focus = self.focus.clone();
+            let kind = self.kind;
+            *self = Self {
+                focus,
+                kind,
+                reverse,
+                ..Default::default()
+            };
+        }
+        let previous = (self.focus.clone(), self.kind);
+        let mut topics: Vec<_> = situations()
+            .map(|s| s.tense)
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        topics.sort();
+        egui::ComboBox::from_id_salt("grammar-focus")
+            .selected_text(if self.focus.is_empty() {
+                "Mixed practice"
+            } else {
+                &self.focus
+            })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(
+                    &mut self.focus,
+                    String::new(),
+                    "Mixed practice · due reviews first",
+                );
+                for topic in topics {
+                    ui.selectable_value(&mut self.focus, topic.to_owned(), topic);
+                }
+                for pair in [
+                    "Present perfect ↔ Past simple",
+                    "Present simple ↔ Present continuous",
+                    "Past simple ↔ Past continuous",
+                    "Past perfect ↔ Past simple",
+                    "Future with will ↔ Be going to",
+                    "Present perfect ↔ Present perfect continuous",
+                ] {
+                    ui.selectable_value(&mut self.focus, pair.into(), pair);
+                }
+            });
+        egui::ComboBox::from_id_salt("grammar-kind")
+            .selected_text(if self.kind == 0 {
+                "All sentence types"
+            } else {
+                KINDS[self.kind - 1]
+            })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.kind, 0, "All sentence types");
+                for (i, label) in KINDS.iter().enumerate() {
+                    ui.selectable_value(&mut self.kind, i + 1, *label);
+                }
+            });
+        if previous != (self.focus.clone(), self.kind) {
+            self.start(db, Utc::now().timestamp())?;
+        }
+
+        if let Some(note) = usage_note(&self.focus) {
+            egui::CollapsingHeader::new("Rule reference · counts as a hint").show(ui, |ui| {
+                ui.label(note);
+                self.hint = true;
+            });
+        }
+        let ready = self.ready_front(db, Utc::now().timestamp())?;
+        let Some(item) = self.queue.front().copied().filter(|_| ready) else {
+            if !self.queue.is_empty() {
+                ui.heading("Waiting for the next learning step");
+                return Ok(());
+            } else if self.waiting {
+                ui.heading("You’re up to date for this selection");
+                ui.weak(
+                    "Choose another topic or sentence type, or return when the next review is due.",
+                );
             } else if self.total == 0 {
                 ui.heading("What would you say?");
                 ui.label(if reverse {
@@ -396,10 +582,21 @@ impl Drill {
                 });
             } else {
                 ui.heading("Round complete");
-                ui.label(format!(
-                    "{} situations practised · {} retries",
-                    self.completed, self.retries
-                ));
+                design::stats_table(
+                    ui,
+                    "drill-result",
+                    &[
+                        ("Completed", self.completed.to_string()),
+                        ("Retries", self.retries.to_string()),
+                    ],
+                );
+            }
+            if self.waiting
+                && !self.focus.is_empty()
+                && ui.button("Extra drill · keep review intervals").clicked()
+            {
+                self.start_rehearsal(db)?;
+                return Ok(());
             }
             ui.add_space(10.);
             let label = if self.total == 0 {
@@ -415,25 +612,50 @@ impl Drill {
             }
             return Ok(());
         };
-        ui.label(format!(
-            "{} of {} situations complete",
-            self.completed, self.total
-        ));
-        let height = (ui.available_height() - 65.).max(80.);
+        if self.rehearsal {
+            ui.weak("Extra drill: practise freely. These answers do not change review intervals or count as independent recall evidence.");
+        }
+        design::stats_table(
+            ui,
+            "drill-progress",
+            &[
+                ("Completed", format!("{} / {}", self.completed, self.total)),
+                (
+                    "Remaining",
+                    self.total.saturating_sub(self.completed).to_string(),
+                ),
+            ],
+        );
+        if self.timed_for != item.id {
+            self.timed_for = item.id.to_owned();
+            self.started = Some(std::time::Instant::now());
+        }
+        let height = (ui.available_height() - 110.).max(80.);
         egui::ScrollArea::vertical()
             .id_salt(item.id)
             .max_height(height)
             .show(ui, |ui| {
                 design::surface(ui).show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.label(
-                        RichText::new(if reverse {
-                            "Say it in Russian"
-                        } else {
-                            "Say it in English"
-                        })
-                        .color(design::accent(ui)),
-                    );
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(if reverse {
+                                "Say it in Russian"
+                            } else {
+                                "Say it in English"
+                            })
+                            .color(design::accent(ui)),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            for (label, direction, tooltip) in
+                                [("→", 1, "Next situation"), ("←", -1, "Previous situation")]
+                            {
+                                if ui.small_button(label).on_hover_text(tooltip).clicked() {
+                                    self.swap(direction);
+                                }
+                            }
+                        });
+                    });
                     if !reverse {
                         ui.weak(item.scene);
                     }
@@ -470,13 +692,6 @@ impl Drill {
                                 }
                             });
                         });
-                    if !reverse && !self.revealed {
-                        if self.hint {
-                            ui.label(format!("Verb form · {}", item.form));
-                        } else if ui.button("Show a hint").clicked() {
-                            self.hint = true;
-                        }
-                    }
                 });
                 if self.revealed {
                     ui.add_space(8.);
@@ -514,10 +729,51 @@ impl Drill {
                 }
             });
         ui.add_space(8.);
-        if self.revealed {
+        if self.revealed && self.rehearsal {
             if let Some(rating) = design::rating_buttons(ui) {
                 self.rate(db, rating)?;
             }
+        } else if self.revealed {
+            if self.preview_for != (item.id.to_owned(), self.hint)
+                || self.preview_changes != db.total_changes()
+            {
+                self.preview_changes = db.total_changes();
+                self.preview_for = (item.id.to_owned(), self.hint);
+                let hinted = self.hint;
+                let weights = crate::library::load_weights(db);
+                let fsrs = crate::library::scheduler(&weights);
+                let state: Option<Memory> = db
+                    .query_row(
+                        "SELECT schedule FROM grammar_schedule WHERE prompt=?",
+                        [prompt_key(item.id, self.reverse)],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .flatten()
+                    .and_then(|s: String| serde_json::from_str(&s).ok());
+                self.preview_items = match crate::library::preview_intervals(
+                    &fsrs,
+                    state,
+                    Utc::now(),
+                    0.9,
+                    hinted,
+                ) {
+                    Ok(intervals) => [Rating::Again, Rating::Hard, Rating::Good, Rating::Easy]
+                        .into_iter()
+                        .zip(intervals)
+                        .map(|(r, secs)| (r, design::interval_text(secs)))
+                        .collect::<Vec<_>>(),
+                    Err(_) => vec![],
+                };
+            }
+            if self.preview_items.is_empty() {
+                if let Some(rating) = design::rating_buttons(ui) {
+                    self.rate(db, rating)?;
+                }
+            } else if let Some(rating) = design::rating_buttons_intervals(ui, &self.preview_items) {
+                self.rate(db, rating)?;
+            }
+            ui.weak("Again — не вспомнил · Hard — правильный ответ с трудом.");
         } else if ui
             .add_sized(
                 [ui.available_width(), 50.],
@@ -535,6 +791,32 @@ impl Drill {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+    #[test]
+    fn swap_cycles_same_tense_situations() {
+        let first = situations().next().unwrap();
+        let all: HashSet<_> = situations()
+            .filter(|s| s.tense == first.tense)
+            .map(|s| s.id)
+            .collect();
+        assert!(!all.is_empty());
+        let mut drill = Drill {
+            queue: situations().filter(|s| s.tense == first.tense).collect(),
+            ..Default::default()
+        };
+        let mut seen = HashSet::new();
+        seen.insert(first.id);
+        let mut previous = first.id;
+        for _ in 0..all.len() + 5 {
+            drill.swap(1);
+            let current = drill.queue.front().unwrap();
+            assert_eq!(current.tense, first.tense);
+            assert_ne!(current.id, previous, "swap must change the situation");
+            previous = current.id;
+            seen.insert(current.id);
+            assert!(!drill.revealed && !drill.hint);
+        }
+        assert_eq!(seen, all);
+    }
     #[test]
     fn every_topic_has_distinct_prompts_and_followup_examples() {
         let mut ids = HashSet::new();
@@ -595,7 +877,7 @@ mod tests {
                 })?,
             );
             assert!(!drill.hint);
-            assert_eq!(drill.completed, usize::from(rating != Rating::Again));
+            assert_eq!(drill.completed, usize::from(rating == Rating::Easy));
         }
         assert!(results.windows(2).all(|w| w[0] < w[1]));
         Ok(())
@@ -635,6 +917,33 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn drill_buttons_always_offer_four_grades_with_intervals() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("vt-drill-ui-{}", std::process::id()));
+        let lib = crate::library::Library::open(&root)?;
+        let mut drill = Drill::default();
+        drill.start(&lib.db, chrono::Utc::now().timestamp())?;
+        assert!(!drill.queue.is_empty());
+        drill.revealed = true;
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            drill.show(ui, &lib, false).unwrap();
+        });
+        out.textures_delta.clear();
+        assert_eq!(drill.preview_items.len(), 4);
+        let labels: Vec<String> = drill
+            .preview_items
+            .iter()
+            .map(|(r, text)| format!("{r:?} · {text}"))
+            .collect();
+        assert_eq!(
+            labels,
+            ["Again · 1m", "Hard · 6m", "Good · 10m", "Easy · 8d"]
+        );
+        drop(lib);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+    #[test]
     fn weak_tense_and_individual_due_phrase_survive_a_new_round() -> Result<()> {
         let db = Connection::open_in_memory()?;
         db.execute_batch(include_str!("schema.sql"))?;
@@ -650,7 +959,7 @@ mod tests {
         let (due, reviewed, hinted): (i64, i64, bool) = db.query_row(
             "SELECT due,reviewed,json_extract(log,'$.hint_used') FROM grammar_reviews WHERE rating='Hard'",
             [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
-        assert!(hinted && due > reviewed && due - reviewed >= 500 && due - reviewed <= 700);
+        assert!(hinted && due > reviewed && (330..413).contains(&(due - reviewed)));
         assert_eq!(
             db.query_row(
                 "SELECT attempts FROM grammar_practice WHERE prompt=?",
@@ -695,7 +1004,7 @@ mod tests {
         let first_tense = drill.queue[0].tense;
         let first = drill.queue[0].id;
         drill.rate(&db, Rating::Again)?;
-        assert_eq!(drill.queue[2].id, first);
+        assert_eq!(drill.queue.back().unwrap().id, first);
         assert!(
             db.query_row(
                 "SELECT difficulty FROM grammar_skill WHERE tense=?",
@@ -713,7 +1022,7 @@ mod tests {
                 [first],
                 |r| r.get::<_, i64>(0)
             )?,
-            2
+            3
         );
         assert_eq!(
             db.query_row("SELECT count(*) FROM reviews", [], |r| r.get::<_, i64>(0))?,

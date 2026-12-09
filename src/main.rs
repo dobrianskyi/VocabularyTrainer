@@ -1,16 +1,20 @@
+mod coverage;
 mod design;
 mod discovery;
 mod grammar;
 mod learning;
 mod lexicon;
 mod library;
+mod statistics;
 mod study;
 mod sync;
+mod verbs;
 mod word_hover;
 use anyhow::Result;
 use chrono::{DateTime, Local, Utc};
 use eframe::egui::{self, Ui};
 use library::{Entry, Library, data_root};
+use std::collections::HashMap;
 #[derive(PartialEq)]
 enum Page {
     Discover,
@@ -25,19 +29,6 @@ enum Page {
     Stats,
     TenseStats,
 }
-#[derive(Clone, Copy, PartialEq)]
-enum RoundKind {
-    Practice,
-    New,
-    Tomorrow,
-    TomorrowPractice,
-}
-impl RoundKind {
-    fn practice(self) -> bool {
-        matches!(self, Self::Practice | Self::TomorrowPractice)
-    }
-}
-
 #[derive(Clone, Copy)]
 enum MenuAction {
     Discover,
@@ -50,17 +41,13 @@ enum MenuAction {
     Import,
     Add,
     AndroidSync,
-    Round(RoundKind),
-}
-
-struct Round {
-    kind: RoundKind,
-    cards: Vec<String>,
-    position: usize,
 }
 
 struct App {
     discovery: discovery::Discovery,
+    statistics: statistics::View,
+    coverage: coverage::View,
+    answer_started: std::time::Instant,
     reverse: bool,
     grammar: grammar::Drill,
     syncing: Option<std::thread::JoinHandle<Result<bool>>>,
@@ -69,8 +56,10 @@ struct App {
     sync_due: std::time::Instant,
     sync_changes: u64,
     synced_once: bool,
+    /// The share address being edited in Settings.
+    sync_share: String,
     tense_stats: Option<grammar::Statistics>,
-    round: Option<Round>,
+    tense_stats_key: Option<(u64, i64)>,
     lib: Library,
     rows: Vec<Entry>,
     page: Page,
@@ -80,6 +69,10 @@ struct App {
     edit: Entry,
     options: Vec<(String, String, String, bool)>,
     lookup: String,
+    manual_meaning: String,
+    manual_en: String,
+    manual_ru: String,
+    manual_pos: String,
     meanings: Vec<(String, String, String)>,
     filter: String,
     band: usize,
@@ -89,24 +82,46 @@ struct App {
     done: u32,
     new_limit: u32,
     new_done: u32,
-    learning: learning::LearningDay,
     preview_id: String,
     preview_answer: bool,
     preview_for: (String, bool),
-    preview_items: Vec<(crate::library::Rating, String, String)>,
+    preview_items: Vec<(crate::library::Rating, String)>,
+    example_alt: HashMap<String, Vec<(String, String, String)>>,
+    /// Card that just became a leech: id, word, lapses.
+    leech: Option<(String, String, i64)>,
 }
+fn word_field(ui: &mut Ui, label: &str, value: &mut String) {
+    #[cfg(target_os = "android")]
+    crate::mobile::edit_field(ui, label, value, true);
+    #[cfg(not(target_os = "android"))]
+    {
+        ui.label(label);
+        ui.add(
+            egui::TextEdit::singleline(value)
+                .hint_text(label)
+                .desired_width(ui.available_width()),
+        );
+    }
+}
+
 impl App {
-    fn start_sync(&mut self) -> Result<()> {
+    /// `force` marks an explicit request from the menu (see `sync::run`).
+    fn start_sync(&mut self, force: bool) -> Result<()> {
         if std::env::var_os("VT_SYNC_DISABLED").is_some() {
             self.sync_status = "Sync disabled in this session".into();
             return Ok(());
         }
         if self.syncing.is_none() {
             let root = data_root()?.join("VocabularyTrainer");
+            if sync::share(&root)?.is_none() {
+                self.sync_status = "Sync is off · enter the share address in Settings".into();
+                self.sync_due = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                return Ok(());
+            }
             self.sync_changes = self.lib.db.total_changes();
             self.sync_status = "Syncing library…".into();
             let folder = sync::folder()?;
-            self.syncing = Some(std::thread::spawn(move || sync::run(&root, &folder)));
+            self.syncing = Some(std::thread::spawn(move || sync::run(&root, &folder, force)));
         }
         Ok(())
     }
@@ -128,6 +143,7 @@ impl App {
                 Ok(changed) => {
                     self.sync_status = format!("Last synced at {}", Local::now().format("%H:%M"));
                     if changed {
+                        self.lib.refresh_dictionary()?;
                         #[cfg(target_os = "android")]
                         crate::mobile::schedule_translation()?;
                         self.reload()?;
@@ -135,6 +151,7 @@ impl App {
                 }
                 Err(e) => {
                     // A pull can commit before the subsequent upload loses its connection.
+                    self.lib.refresh_dictionary()?;
                     self.reload()?;
                     self.sync_status = format!("Sync pending · {e:#}");
                 }
@@ -149,7 +166,7 @@ impl App {
                 self.sync_due = self.sync_due.min(Instant::now() + Duration::from_secs(4));
             }
             if Instant::now() >= self.sync_due {
-                self.start_sync()?;
+                self.start_sync(false)?;
             }
         }
         Ok(())
@@ -163,7 +180,6 @@ impl App {
         if reverse != self.reverse {
             self.reverse = reverse;
             self.active.clear();
-            self.round = None;
             self.reveal = false;
             self.preview_answer = false;
             self.hint = false;
@@ -186,17 +202,15 @@ impl App {
         remap(&mut self.preview_id);
         remap(&mut self.active);
         remap(&mut self.edit.id);
-        if let Some(round) = &mut self.round {
-            round.cards.iter_mut().for_each(remap);
-        }
         if self.page == Page::Discover {
             self.discovery.refresh(&self.lib, self.reverse)?;
         }
         self.rows = rows;
-        self.learning = learning::LearningDay::load(&self.lib.db, &self.rows)?;
-        (self.limit, self.done) = self.lib.daily_progress()?;
+        self.preview_for.0.clear();
+        (self.limit, self.done) = self.lib.review_budget()?;
         (self.new_limit, self.new_done) = self.lib.new_progress()?;
-        self.day = Local::now().date_naive();
+        self.lib.new_bonus_today()?;
+        self.day = library::study_day(Utc::now());
         self.tense_stats = None;
         Ok(())
     }
@@ -224,7 +238,37 @@ impl App {
         };
         Ok(())
     }
-    fn open_add_word(&mut self) {        self.lookup.clear();
+    /// Swap the practice sentence for another one with the same word and
+    /// meaning. The choice is saved, so the next review shows it too.
+    fn swap_example(&mut self, e: &Entry, direction: i8) -> Result<bool> {
+        let alts = self.example_alt.entry(e.id.clone()).or_default();
+        if !alts.iter().any(|(en, _, _)| en == &e.en) {
+            *alts = self
+                .lib
+                .example_alts(&e.word, &e.meaning, &e.context, &e.en, Some(&e.pos))?;
+            alts.insert(0, (e.en.clone(), e.ru.clone(), e.credit.clone()));
+        }
+        if alts.len() < 2 {
+            self.msg = "No other examples — add your own in Edit.".into();
+            return Ok(false);
+        }
+        let current = alts.iter().position(|(en, _, _)| en == &e.en).unwrap();
+        let next = (current as isize + direction as isize).rem_euclid(alts.len() as isize) as usize;
+        let (en, ru, credit) = &alts[next];
+        self.lib.db.execute(
+            "UPDATE cards SET en=?,ru=?,credit=? WHERE id=?",
+            rusqlite::params![en, ru, credit, e.id],
+        )?;
+        self.reload()?;
+        self.msg = "New example".into();
+        Ok(true)
+    }
+    fn open_add_word(&mut self) {
+        self.lookup.clear();
+        self.manual_meaning.clear();
+        self.manual_en.clear();
+        self.manual_ru.clear();
+        self.manual_pos.clear();
         self.meanings.clear();
         self.msg.clear();
         self.page = Page::AddWord;
@@ -235,7 +279,7 @@ impl App {
         let mut search = false;
         let (used, pending, limit) = self.lib.new_quota()?;
         ui.weak(format!(
-            "New today: {used} rated + {pending} waiting · {} left of {limit}",
+            "New Study cards today: {used} rated + {pending} waiting · {} left of {limit}",
             limit.saturating_sub(used + pending)
         ));
         design::surface(ui).show(ui, |ui| {
@@ -251,6 +295,10 @@ impl App {
                     .hint_text("e.g. remember"),
             );
             if field.changed() {
+                self.manual_meaning.clear();
+                self.manual_en.clear();
+                self.manual_ru.clear();
+                self.manual_pos.clear();
                 self.meanings.clear();
                 self.msg.clear();
             }
@@ -266,8 +314,27 @@ impl App {
         });
         if search {
             self.meanings = self.lib.lexicon.lookup(&self.lookup);
+            let manual = self
+                .lib
+                .db
+                .prepare(
+                    "SELECT word,meaning,pos FROM dictionary_entries WHERE word=? ORDER BY meaning",
+                )?
+                .query_map([library::normalize(&self.lookup)], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for item in manual {
+                if !self.meanings.iter().any(|x| x.0 == item.0 && x.1 == item.1) {
+                    self.meanings.push(item);
+                }
+            }
             match self.meanings.as_slice() {
-                [] => self.msg = "Word not found in the offline dictionary. Check the spelling or try its base form.".into(),
+                [] => self.msg = "No offline entry. Add your own meaning below.".into(),
                 [one] => selected = Some(one.clone()),
                 _ => self.msg = "Choose the meaning to study.".into(),
             }
@@ -288,6 +355,40 @@ impl App {
                 }
             });
         }
+        let mut manual_add = false;
+        egui::CollapsingHeader::new("Add with your own meaning")
+            .default_open(self.meanings.is_empty() && !self.lookup.trim().is_empty())
+            .show(ui,|ui| {
+                ui.weak("Available for any word or phrase. Examples are optional; without them, a word–translation pair is used.");
+                word_field(ui,"Russian meaning",&mut self.manual_meaning);
+                egui::ComboBox::from_id_salt("manual-part").selected_text(if self.manual_pos.is_empty(){"Part of speech (optional)"}else{&self.manual_pos}).show_ui(ui,|ui| {
+                    for pos in ["", "noun", "verb", "adjective", "adverb", "pronoun", "preposition", "conjunction", "phraseologicalUnit", "proper noun"] {
+                        ui.selectable_value(&mut self.manual_pos,pos.to_owned(),if pos.is_empty(){"Unspecified"}else{pos});
+                    }
+                });
+                word_field(ui,"English example (optional)",&mut self.manual_en);
+                word_field(ui,"Russian example (optional)",&mut self.manual_ru);
+                manual_add=ui.add_enabled(!self.lookup.trim().is_empty() && !self.manual_meaning.trim().is_empty(),design::primary("Add to Study")).clicked();
+            });
+        if manual_add {
+            let (id, added) = self.lib.add_manual_word(
+                &self.lookup,
+                &self.manual_meaning,
+                &self.manual_pos,
+                &self.manual_en,
+                &self.manual_ru,
+            )?;
+            self.reload()?;
+            self.preview_id = id;
+            self.preview_answer = true;
+            self.page = Page::Preview;
+            self.msg = if added {
+                "Word added"
+            } else {
+                "Already in My words"
+            }
+            .into();
+        }
         if let Some((word, meaning, _)) = selected {
             let (id, added) = self.lib.add_dictionary_word(&word, &meaning)?;
             self.reload()?;
@@ -303,100 +404,15 @@ impl App {
         }
         Ok(())
     }
-    fn editor(&mut self, e: Entry) {
+    fn editor(&mut self, e: Entry) -> Result<()> {
+        // Suggest alternatives at once: pick the sentence you like instead
+        // of typing your own.
+        self.options = self.lib.suggest(&e.word, &e.meaning, &e.context)?;
         self.edit = e;
-        self.options.clear();
         self.page = Page::Edit;
         self.msg.clear();
-    }
-    fn start_round(&mut self, kind: RoundKind) -> Result<()> {
-        self.reload()?;
-        let candidates = self
-            .rows
-            .iter()
-            .filter(|e| e.priority >= 0 && !e.ru.is_empty());
-        let planned_today: std::collections::HashSet<String> = if kind == RoundKind::Practice {
-            self.lib.db.prepare("SELECT p.card FROM active_round_plan p JOIN study_cards c ON c.id=p.card WHERE p.day=? AND c.reviews>p.initial_reviews")?.query_map([self.day.to_string()],|r|r.get(0))?.collect::<rusqlite::Result<_>>()?
-        } else {
-            Default::default()
-        };
-        let cards: Vec<String> = match kind {
-            RoundKind::Practice => candidates
-                .filter(|e| {
-                    planned_today.contains(&e.id)
-                        || e.last_review
-                            .and_then(|t| DateTime::from_timestamp(t, 0))
-                            .is_some_and(|t| t.with_timezone(&Local).date_naive() == self.day)
-                })
-                .map(|e| e.id.clone())
-                .collect(),
-            RoundKind::Tomorrow | RoundKind::TomorrowPractice => {
-                let mut fresh = self.new_limit.saturating_sub(self.new_done);
-                self.lib
-                    .planned_round(self.day.succ_opt().unwrap(), kind.practice())?
-                    .into_iter()
-                    .filter(|(_, new)| {
-                        if kind.practice() || !new {
-                            true
-                        } else if fresh > 0 {
-                            fresh -= 1;
-                            true
-                        } else {
-                            false
-                        }
-                    })
-                    .take(if kind.practice() {
-                        usize::MAX
-                    } else {
-                        self.limit.saturating_sub(self.done) as usize
-                    })
-                    .map(|(id, _)| id)
-                    .collect()
-            }
-            RoundKind::New => {
-                let n = 5.min(self.limit.saturating_sub(self.done));
-                let mut fresh = self.new_limit.saturating_sub(self.new_done);
-                candidates
-                    .filter(|e| e.reviews == 0 && e.due <= Utc::now().timestamp())
-                    .filter(|e| {
-                        if e.other_reviews > 0 {
-                            return true;
-                        }
-                        if fresh == 0 {
-                            return false;
-                        }
-                        fresh -= 1;
-                        true
-                    })
-                    .take(n as usize)
-                    .map(|e| e.id.clone())
-                    .collect()
-            }
-        };
-        if cards.is_empty() {
-            self.msg = match kind {
-                RoundKind::Practice => "No rated cards to practise today.",
-                RoundKind::New|RoundKind::Tomorrow if self.done >= self.limit => {
-                    "Daily review limit reached. You can still practise today's words."
-                }
-                RoundKind::New if self.new_done >= self.new_limit => {
-                    "Daily new-card limit reached. You can still practise today's words."
-                }
-                RoundKind::Tomorrow => "No cards left to rate in tomorrow’s round within today’s limits. Try Practise tomorrow.",
-                RoundKind::TomorrowPractice => "No cards available for tomorrow’s round.",
-                RoundKind::New => "No new cards with a practice sentence are available.",
-            }
-            .into();
-        } else {
-            self.msg.clear();
-            self.round = Some(Round {
-                kind,
-                cards,
-                position: 0,
-            });
-            self.active.clear();
-            self.reveal = false;
-            self.hint = false;
+        if self.options.is_empty() {
+            self.msg = "No matching examples. Enter your own sentence.".into();
         }
         Ok(())
     }
@@ -416,15 +432,6 @@ impl App {
                     ("Statistics", Statistics),
                     ("Settings", Settings),
                     ("Discover words", Discover),
-                ],
-            ),
-            (
-                "Practice rounds",
-                &[
-                    ("Practise today", Round(RoundKind::Practice)),
-                    ("New round", Round(RoundKind::New)),
-                    ("Study tomorrow early", Round(RoundKind::Tomorrow)),
-                    ("Practise tomorrow", Round(RoundKind::TomorrowPractice)),
                 ],
             ),
             (
@@ -470,7 +477,7 @@ impl App {
                             ui.columns(columns, |cols| {
                                 for (col, &(label, command)) in cols.iter_mut().zip(row) {
                                     let active = match command {
-                                        Study => self.page == Page::Study && self.round.is_none(),
+                                        Study => self.page == Page::Study,
                                         Discover => self.page == Page::Discover,
                                         Grammar => self.page == Page::Grammar,
                                         Words => self.page == Page::Words,
@@ -517,22 +524,7 @@ impl App {
         let compact = ui.available_width() < 480.;
         ui.horizontal(|ui| {
             let title = match self.page {
-                Page::Study => match &self.round {
-                    None => "Study".to_owned(),
-                    Some(round) => {
-                        let mode = match round.kind {
-                            RoundKind::Practice => "Today · ungraded",
-                            RoundKind::New => "New cards · rated",
-                            RoundKind::Tomorrow => "Tomorrow · rated early",
-                            RoundKind::TomorrowPractice => "Tomorrow · ungraded",
-                        };
-                        format!(
-                            "{mode}   {}/{}",
-                            (round.position + 1).min(round.cards.len()),
-                            round.cards.len()
-                        )
-                    }
-                },
+                Page::Study => "Study".to_owned(),
                 Page::Discover => "Discover words".into(),
                 Page::Settings => "Settings".into(),
                 Page::Grammar => "Speaking drills".into(),
@@ -578,10 +570,8 @@ impl App {
             self.msg.clear();
             match command {
                 Study => {
-                    if self.round.take().is_some() {
-                        self.active.clear();
-                    }
                     self.page = Page::Study;
+                    self.active.clear();
                 }
                 Discover => {
                     self.discovery.refresh(&self.lib, self.reverse)?;
@@ -601,160 +591,108 @@ impl App {
                 #[cfg(not(target_os = "android"))]
                 Import => self.import()?,
                 AndroidSync => {
-                    self.start_sync()?;
+                    self.start_sync(true)?;
                     self.msg = self.sync_status.clone();
                     self.show_sync_result = true;
-                }
-                Round(kind) => {
-                    self.page = Page::Study;
-                    self.start_round(kind)?;
                 }
             }
         }
         Ok(())
     }
-    fn study_limits(&mut self, ui: &mut Ui) -> Result<()> {
-        let mut goal = self.learning.goal as u32;
-        design::study_number(ui, "Daily recall goal", &mut goal, 1..=50);
-        if goal as usize != self.learning.goal {
-            self.lib
-                .db
-                .execute("UPDATE study_settings SET recall_goal=? WHERE id=1", [goal])?;
-            self.learning.goal = goal as usize;
+    /// The share address is stored on this device only, never in the library.
+    fn sync_settings(&mut self, ui: &mut Ui) -> Result<()> {
+        ui.heading("Sync");
+        ui.label("SMB share with the library file, e.g. //192.168.1.10/share. Leave empty to turn sync off.");
+        let root = data_root()?.join("VocabularyTrainer");
+        let saved = sync::share(&root)?.map(|s| s.to_string()).unwrap_or_default();
+        ui.horizontal(|ui| -> Result<()> {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.sync_share)
+                    .hint_text("//server/share")
+                    .desired_width(260.),
+            );
+            let edited = self.sync_share.trim() != saved;
+            if ui.add_enabled(edited, egui::Button::new("Save")).clicked() {
+                match sync::set_share(&root, &self.sync_share) {
+                    Ok(share) => {
+                        self.sync_share = share.as_ref().map(|s| s.to_string()).unwrap_or_default();
+                        self.msg = match share {
+                            Some(share) => format!("Sync address saved: {share}"),
+                            None => "Sync turned off".into(),
+                        };
+                        self.sync_due = std::time::Instant::now();
+                    }
+                    Err(e) => self.msg = format!("{e:#}"),
+                }
+            }
+            Ok(())
+        })
+        .inner?;
+        if std::env::var_os("VT_SYNC_SHARE").is_some() {
+            ui.weak("VT_SYNC_SHARE overrides this address in the current session.");
         }
+        ui.weak("This device only syncs with the library it joined first; a share holding another library is refused.");
+        Ok(())
+    }
+    fn study_limits(&mut self, ui: &mut Ui) -> Result<()> {
         let mut limit = self.limit;
-        design::study_number(ui, "Daily review limit", &mut limit, 1..=100);
+        design::study_number(ui, "Daily review limit", &mut limit, 1..=9999);
         if limit != self.limit {
             self.lib.db.execute(
-                "UPDATE study_settings SET daily_limit=? WHERE id=1",
+                "UPDATE study_settings SET daily_limit=?,daily_bonus=0,new_bonus=0,bonus_day='' WHERE id=1",
                 [limit],
             )?;
-            self.limit = limit;
+            self.reload()?;
         }
         let mut new_limit = self.new_limit;
-        design::study_number(ui, "New cards per day", &mut new_limit, 0..=100);
+        design::study_number(ui, "New cards per day", &mut new_limit, 0..=9999);
         if new_limit != self.new_limit {
             self.lib.db.execute(
-                "UPDATE study_settings SET new_limit=? WHERE id=1",
+                "UPDATE study_settings SET new_limit=?,daily_bonus=0,new_bonus=0,bonus_day='' WHERE id=1",
                 [new_limit],
             )?;
-            self.new_limit = new_limit;
+            self.reload()?;
         }
-        if self.limit < 5 * self.new_limit {
+        if self.limit < 10 * self.new_limit {
             ui.colored_label(
                 egui::Color32::YELLOW,
-                "Review limit is below 5× new cards: the queue will grow. Usually 150–200 reviews go with 10–15 new.",
+                "Review limit is below 10× new cards: new cards also use the review limit, so they will soon stop appearing. Anki's default is 200 reviews with 20 new.",
             );
         }
         Ok(())
     }
     fn word_statistics(&mut self, ui: &mut Ui) -> Result<()> {
-        ui.heading(if self.reverse {
-            "English to Russian"
-        } else {
-            "Russian to English"
-        });
-        if let Some(retention) = self.lib.retention_30d()? {
-            ui.label(format!(
-                "True retention over 30 days: {:.0}% (goal ~90%)",
-                retention * 100.
-            ));
-        } else {
-            ui.label("True retention over 30 days: no reviews yet");
+        if self.coverage.summary(ui, &self.lib)? {
+            self.page = Page::DiscoveryStats;
         }
-        ui.label(format!(
-            "Due soon: {} in 7 days · {} in 30 days",
-            self.lib.due_forecast(7)?,
-            self.lib.due_forecast(30)?
-        ));
-        let leeches = self.lib.leeches(5)?;
+        ui.add_space(12.);
+        let leeches = self.lib.leeches()?;
         if !leeches.is_empty() {
-            let list = leeches
-                .iter()
-                .map(|(w, _, fails)| format!("{w} ({fails})"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            ui.label(format!("Stuck words (4+ fails): {list}"));
-        }
-        ui.weak(format!(
-            "Recalled after a miss: {} / {} words",
-            self.learning.recovered.len(),
-            self.learning.goal
-        ))
-        .on_hover_text("A word counts once when you recall it after missing it.");
-        ui.label(format!(
-            "Easy on first show (long interval, risky): {}   ·   Recalled on a later day: {}",
-            self.learning.known.len(),
-            self.learning.later.len()
-        ));
-
-        ui.label(format!(
-            "New words missed today: {} / 2",
-            self.learning.unfamiliar_today
-        ));
-        ui.label(format!(
-            "Reviews today (both directions): {} of {}",
-            self.done, self.limit
-        ));
-        self.study_limits(ui)?;
-        ui.weak(format!("{} new cards introduced today", self.new_done));
-        let total: i64 = self.rows.iter().map(|e| e.reviews).sum();
-        let other: i64 = self.rows.iter().map(|e| e.other_reviews).sum();
-        let (production, recognition) = if self.reverse {
-            (other, total)
-        } else {
-            (total, other)
-        };
-        ui.label(format!("Lifetime reviews · Russian to English: {production} · English to Russian: {recognition}"));
-        ui.add_space(16.);
-        ui.heading("Saved cards by frequency");
-        if let Some(band) = self.learning.next_band {
-            let (label, color) = study::BANDS[band];
-            ui.colored_label(color, format!("Current frequency band: {label}"));
-        }
-        ui.weak("Confirmed = recalled on two separate days since the last miss.");
-
-        egui::Grid::new("frequency-progress")
-            .striped(true)
-            .spacing([18., 8.])
-            .show(ui, |ui| {
-                for h in [
-                    "Band",
-                    "Saved",
-                    "Started",
-                    "Confirmed",
-                    "Priority",
-                    "Paused",
-                ] {
-                    ui.strong(h);
-                }
-                ui.end_row();
-                for (band, (label, color)) in study::BANDS.into_iter().enumerate() {
-                    let entries = self
-                        .rows
-                        .iter()
-                        .filter(|e| study::band_index(e.rank) == band);
-                    ui.colored_label(color, label);
-                    for value in [
-                        entries.clone().count(),
-                        entries.clone().filter(|e| e.reviews > 0).count(),
-                        entries
-                            .clone()
-                            .filter(|e| self.learning.confirmed.contains(&e.id))
-                            .count(),
-                        entries.clone().filter(|e| e.priority == 1).count(),
-                        entries.filter(|e| e.priority < 0).count(),
-                    ] {
-                        ui.label(value.to_string());
+            ui.heading("Leeches");
+            ui.weak(format!(
+                "Forgotten {} or more times after being learned (Anki's leech threshold).",
+                library::LEECH_LAPSES
+            ));
+            for (id, word, meaning, lapses, paused) in leeches {
+                ui.horizontal(|ui| -> Result<()> {
+                    ui.label(format!("{word} — {meaning} · {lapses} lapses"));
+                    if paused {
+                        ui.weak("paused");
+                    } else if ui.small_button("Pause").clicked() {
+                        self.lib.set_priority(&id, -1)?;
+                        self.reload()?;
                     }
-                    ui.end_row();
-                }
-            });
-        Ok(())
+                    Ok(())
+                })
+                .inner?;
+            }
+            ui.add_space(12.);
+        }
+        ui.heading("Card statistics (Anki)");
+        self.statistics.show(ui, &self.lib)
     }
     fn show(&mut self, ui: &mut Ui) -> Result<()> {
-        if self.day != Local::now().date_naive() {
-            self.round = None;
+        if self.day != library::study_day(Utc::now()) {
             self.active.clear();
             self.reload()?;
         }
@@ -767,6 +705,17 @@ impl App {
         if let Some(error) = crate::mobile::translation_error() {
             self.msg = error;
         }
+        #[cfg(not(target_os = "android"))]
+        {
+            let (translated, error) = library::translation_status();
+            if let Some(error) = error {
+                self.msg = error;
+            }
+            if translated {
+                self.reload()?;
+            }
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+        }
         self.poll_sync()?;
         self.navigation(ui)?;
         ui.separator();
@@ -775,17 +724,17 @@ impl App {
         }
         ui.add_space(12.);
         if self.page != Page::Study {
-            self.round = None;
             self.active.clear();
         }
         if matches!(
             self.page,
             Page::Stats | Page::TenseStats | Page::DiscoveryStats
         ) {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.;
                 ui.selectable_value(&mut self.page, Page::Stats, "Vocabulary");
                 ui.selectable_value(&mut self.page, Page::TenseStats, "Tenses");
-                ui.selectable_value(&mut self.page, Page::DiscoveryStats, "Discovery");
+                ui.selectable_value(&mut self.page, Page::DiscoveryStats, "Word coverage");
                 if self.page == Page::TenseStats {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("Back to drills").clicked() {
@@ -801,60 +750,79 @@ impl App {
         }
         match self.page {
             Page::Study => {
-                let practice = self.round.as_ref().is_some_and(|r| r.kind.practice());
+                if let Some((id, word, lapses)) = self.leech.clone() {
+                    let mut close = false;
+                    design::surface(ui).show(ui, |ui| -> Result<()> {
+                        ui.set_width(ui.available_width());
+                        ui.colored_label(egui::Color32::YELLOW, format!(
+                            "«{word}» is a leech: forgotten {lapses} times after being learned. \
+                             It costs many reviews; a clearer example or a pause usually helps."
+                        ));
+                        ui.horizontal_wrapped(|ui| -> Result<()> {
+                            if ui.button("Edit example").clicked() {
+                                if let Some(e) = self.rows.iter().find(|e| e.id == id).cloned() {
+                                    self.editor(e)?;
+                                }
+                                close = true;
+                            }
+                            if ui.button("Pause the word").clicked() {
+                                self.lib.set_priority(&id, -1)?;
+                                self.reload()?;
+                                close = true;
+                            }
+                            if ui.button("Keep studying").clicked() {
+                                close = true;
+                            }
+                            Ok(())
+                        }).inner
+                    }).inner?;
+                    if close {
+                        self.leech = None;
+                    }
+                    ui.add_space(8.);
+                }
                 let now = Utc::now().timestamp();
-                let due = self.learning.queue(
+                let due = learning::queue(
                     &self.rows,
                     now,
                     self.limit.saturating_sub(self.done) as usize,
                     self.new_limit.saturating_sub(self.new_done) as usize,
-                    self.done,
                 );
-                ui.label(format!(
-                    "Recalled after a miss: {} / {} words   ·   Reviews: {} / {}",
-                    self.learning.recovered.len(),
-                    self.learning.goal,
-                    self.done,
-                    self.limit
-                ));
+                ui.label(format!("Today: {} cards · {} remaining", self.done as usize + due.len(), due.len()));
+                // Only one direction is studied at a time; the other one keeps
+                // accumulating due reviews silently otherwise.
+                let other = self.rows.iter().filter(|e| {
+                    e.priority >= 0 && e.other_reviews > 0 && e.other_due.is_some_and(|t| t <= now)
+                }).count();
+                if other > 0 {
+                    ui.colored_label(egui::Color32::YELLOW, format!(
+                        "{other} reviews are due in the other direction ({}). Switch it in Settings → Practice direction.",
+                        if self.reverse { "Russian → English" } else { "English → Russian" }
+                    ));
+                }
                 // Finish the visible card when another word becomes due during an answer.
-                let selected = if let Some(round) = &self.round {
-                    round.cards.get(round.position).and_then(|id| {
+                let selected = due
+                    .iter()
+                    .copied()
+                    .find(|e| e.id == self.active)
+                    .or_else(|| {
                         self.rows.iter().find(|e| {
-                            &e.id == id
+                            e.id == self.active
+                                && self.done < self.limit
                                 && e.priority >= 0
-                                && (practice
-                                    || (self.done < self.limit
-                                        && (e.reviews == 0
-                                            && (self.new_done < self.new_limit
-                                                || e.other_reviews > 0)
-                                            || round.kind == RoundKind::Tomorrow && e.reviews > 0)))
+                                && e.due <= now
+                                && !e.ru.is_empty()
                         })
                     })
-                } else {
-                    due.iter()
-                        .copied()
-                        .find(|e| e.id == self.active)
-                        .or_else(|| {
-                            self.rows.iter().find(|e| {
-                                e.id == self.active
-                                    && self.done < self.limit
-                                    && e.priority >= 0
-                                    && e.due <= now
-                                    && !e.ru.is_empty()
-                            })
-                        })
-                        .or_else(|| due.first().copied())
-                };
+                    .or_else(|| due.first().copied());
                 if let Some(mut e) = selected.cloned() {
                     if self.active != e.id {
-                        if !practice {
-                            e.views = self.lib.record_view(&e.id, e.reverse)?;
-                        }
+                        e.views = self.lib.record_view(&e.id, e.reverse)?;
                         if let Some(row) = self.rows.iter_mut().find(|row| row.id == e.id) {
                             row.views = e.views;
                         }
                         self.active = e.id.clone();
+                        self.answer_started = std::time::Instant::now();
                         self.reveal = false;
                         self.hint = false;
                     }
@@ -862,32 +830,37 @@ impl App {
                         self.preview_for = (e.id.clone(), self.hint);
                         let hinted = self.hint;
                         self.preview_items = match self.lib.rating_preview(&e, hinted) {
-                            Ok((step, rows)) => rows
+                            Ok((_step, rows)) => rows
                                 .into_iter()
-                                .filter(|(r, _)| {
-                                    !matches!(r, crate::library::Rating::Easy)
-                                        || (step >= 2 && !hinted)
-                                })
-                                .map(|(r, secs)| {
-                                    (
-                                        r,
-                                        design::interval_text(secs),
-                                        design::rating_anchor(r).to_owned(),
-                                    )
-                                })
+                                .map(|(r, secs)| (r, design::interval_text(secs)))
                                 .collect(),
                             Err(_) => vec![],
                         };
                     }
-                    let height = (ui.available_height() - 80.).max(50.);
+                    let height = (ui.available_height() - 110.).max(50.);
+                    let mut swap = 0;
                     egui::ScrollArea::vertical()
                         .id_salt(("card", &e.id))
                         .auto_shrink([false, false])
                         .max_height(height)
                         .show(ui, |ui| {
-                            study::card(ui, &self.lib, &e, self.reveal, self.hint, self.reverse);
-                            study::statistics(ui, &e);
+                            study::card(
+                                ui,
+                                &self.lib,
+                                &e,
+                                self.reveal,
+                                self.hint,
+                                self.reverse,
+                                Some(&mut swap),
+                            );
+                            study::statistics(ui, &self.lib, &e);
                         });
+                    if swap != 0 {
+                        if let Err(err) = self.swap_example(&e, swap) {
+                            self.msg = err.to_string();
+                        }
+                        ui.ctx().request_repaint();
+                    }
                     ui.add_space(6.);
                     ui.separator();
                     let mut grade = None;
@@ -895,49 +868,59 @@ impl App {
                         .inner_margin(egui::Margin::symmetric(6, 4))
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.x = 12.;
-                            let button = |ui: &mut Ui, label: &str| {
-                                ui.add_sized(
-                                    [ui.available_width(), 52.],
-                                    egui::Button::new(egui::RichText::new(label).size(19.)),
-                                )
-                                .clicked()
-                            };
-                            if self.reveal && practice {
-                                if button(ui, "Next card") {
-                                    if let Some(round) = &mut self.round {
-                                        round.position += 1;
-                                    }
-                                    self.active.clear();
-                                    self.reveal = false;
-                                    self.hint = false;
-                                }
-                            } else if self.reveal {
+                            if self.reveal {
                                 if self.preview_items.is_empty() {
                                     grade = design::rating_buttons(ui);
                                 } else {
-                                    grade = design::rating_buttons_intervals(ui, &self.preview_items);
+                                    grade =
+                                        design::rating_buttons_intervals(ui, &self.preview_items);
                                 }
-                                ui.weak("Again — не вспомнил, вернётся сегодня · с подсказкой засчитывается как Hard.");
+                                ui.weak("Again — не вспомнил · Hard — правильный ответ с трудом.");
                             } else {
-                                ui.columns(2, |cols| {
-                                    let w = cols[0].available_width();
-                                    if cols[0]
-                                        .add_sized([w, 52.], design::primary("Show answer"))
-                                        .clicked()
-                                    {
-                                        self.reveal = true;
-                                    }
-                                    if button(&mut cols[1], "Hint") {
-                                        self.hint = true;
-                                    }
-                                });
+                                if ui
+                                    .add_sized(
+                                        [ui.available_width(), 52.],
+                                        design::primary("Show answer"),
+                                    )
+                                    .clicked()
+                                {
+                                    self.reveal = true;
+                                }
                             }
                         });
+                    // Anki keys: Space/Enter shows the answer, 1–4 grade it.
+                    if !ui.ctx().egui_wants_keyboard_input() {
+                        ui.input(|i| {
+                            if !self.reveal {
+                                if i.key_pressed(egui::Key::Space) || i.key_pressed(egui::Key::Enter) {
+                                    self.reveal = true;
+                                }
+                            } else if grade.is_none() {
+                                use library::Rating::*;
+                                for (key, rating) in [(egui::Key::Num1, Again), (egui::Key::Num2, Hard),
+                                    (egui::Key::Num3, Good), (egui::Key::Num4, Easy)] {
+                                    if i.key_pressed(key) {
+                                        grade = Some(rating);
+                                    }
+                                }
+                            }
+                        });
+                    }
                     if let Some(r) = grade {
-                        self.lib.grade(&e, r, self.hint)?;
-                        if let Some(round) = &mut self.round {
-                            round.position += 1;
+                        let was_review = e.step >= 2 && e.reviews > 0;
+                        self.lib.grade_timed(
+                            &e,
+                            r,
+                            false,
+                            Some(self.answer_started.elapsed().as_millis().min(60_000) as u64),
+                        )?;
+                        if r == library::Rating::Again && was_review {
+                            let lapses = self.lib.lapses(&e.id, e.reverse)?;
+                            if Library::is_new_leech(lapses) {
+                                self.leech = Some((e.id.clone(), e.word.clone(), lapses));
+                            }
                         }
+                        self.preview_for.0.clear();
                         self.active.clear();
                         self.reload()?;
                         self.reveal = false;
@@ -945,30 +928,19 @@ impl App {
                     }
                 } else {
                     self.active.clear();
-                    if self.round.is_some() {
-                        ui.heading("Round complete");
+                    ui.heading(if self.done >= self.limit {
+                        "Daily session complete"
+                    } else if self.new_done >= self.new_limit
+                        && self.rows.iter().any(|e| {
+                            e.reviews == 0 && e.priority >= 0 && !e.ru.is_empty() && e.due <= now
+                        })
+                    {
+                        "Daily new-card limit reached"
+                    } else if self.rows.is_empty() {
+                        "No cards yet"
                     } else {
-                        ui.heading(if self.done >= self.limit {
-                            "Daily session complete"
-                        } else if self.learning.recovered.len() >= self.learning.goal {
-                            "Daily recall goal reached"
-                        } else if self.learning.pending > 0 {
-                            "Waiting for the next spaced review"
-                        } else if self.new_done >= self.new_limit
-                            && self.rows.iter().any(|e| {
-                                e.reviews == 0
-                                    && e.priority >= 0
-                                    && !e.ru.is_empty()
-                                    && e.due <= now
-                            })
-                        {
-                            "Daily new-card limit reached"
-                        } else if self.rows.is_empty() {
-                            "No cards yet"
-                        } else {
-                            "All caught up"
-                        });
-                    }
+                        "All caught up"
+                    });
                     if due.is_empty()
                         && let Some(t) = self
                             .rows
@@ -976,7 +948,7 @@ impl App {
                             .filter(|e| {
                                 e.priority >= 0
                                     && e.due > now
-                                    && self.done < self.limit
+                                    && (e.step < 2 || self.done < self.limit)
                                     && !e.ru.is_empty()
                             })
                             .map(|e| e.due)
@@ -993,36 +965,13 @@ impl App {
                         ui.add_sized([ui.available_width(), 46.], egui::Button::new(label))
                             .clicked()
                     };
-                    if self.round.is_some()
-                        && scheduled > 0
-                        && action(
-                            ui,
-                            &format!("Continue scheduled study ({scheduled} available)"),
-                        )
-                    {
-                        self.round = None;
-                    }
-                    if self.done < self.limit
-                        && self.rows.iter().any(|e| {
-                            e.priority >= 0
-                                && !e.ru.is_empty()
-                                && e.due <= now
-                                && e.reviews == 0
-                                && (e.other_reviews > 0 || self.new_done < self.new_limit)
-                        })
-                        && action(ui, "Start another new-card round")
-                    {
-                        self.start_round(RoundKind::New)?;
-                    }
-                    if self.rows.iter().any(|e| {
-                        e.priority >= 0
-                            && !e.ru.is_empty()
-                            && e.last_review
-                                .and_then(|t| DateTime::from_timestamp(t, 0))
-                                .is_some_and(|t| t.with_timezone(&Local).date_naive() == self.day)
-                    }) && action(ui, "Practise today’s words (ungraded)")
-                    {
-                        self.start_round(RoundKind::Practice)?;
+                    let more_new = self.rows.iter().any(|e| {
+                        e.priority >= 0 && e.reviews == 0 && !e.ru.is_empty() && e.due <= now
+                    });
+                    if more_new && action(ui, "Add 5 more words for today") {
+                        self.lib.add_more_words_today(5)?;
+                        self.reload()?;
+                        self.active.clear();
                     }
                     if scheduled == 0 && action(ui, "Discover words") {
                         self.discovery.refresh(&self.lib, self.reverse)?;
@@ -1036,8 +985,10 @@ impl App {
                 }
             }
             Page::TenseStats => {
-                if self.tense_stats.is_none() {
+                let key = (self.lib.db.total_changes(), Utc::now().timestamp() / 60);
+                if self.tense_stats.is_none() || self.tense_stats_key != Some(key) {
                     self.tense_stats = Some(grammar::Statistics::load(&self.lib.db)?);
+                    self.tense_stats_key = Some(key);
                 }
                 if let Some(stats) = &self.tense_stats {
                     stats.show(ui);
@@ -1068,6 +1019,21 @@ impl App {
                         ui.heading("Study limits");
                         self.study_limits(ui)?;
                         ui.add_space(12.);
+                        ui.heading("FSRS");
+                        let (mut personal, trained, result) = self.lib.fsrs_status()?;
+                        if ui.checkbox(&mut personal, "Personalize FSRS from my review history").changed() {
+                            self.lib.set_personalized(personal)?;
+                            self.reload()?;
+                        }
+                        ui.weak(match trained {
+                            Some(items) => format!("Using personal weights trained on {items} reviews."),
+                            None => "Using Anki's FSRS-6 default weights.".into(),
+                        });
+                        ui.weak("Weights are refitted weekly after 200+ reviews and kept only if they predict your answers better.");
+                        if !result.is_empty() {
+                            ui.weak(format!("Last optimization: {result}"));
+                        }
+                        ui.add_space(12.);
                         ui.heading("Parts of speech");
                         ui.label("Word colours show frequency. Underlines show parts of speech.");
                         ui.horizontal_wrapped(|ui| {
@@ -1090,21 +1056,22 @@ impl App {
                                 study::part_label(ui, pos, study::part_color(pos).unwrap());
                             }
                         });
+                        ui.add_space(12.);
+                        self.sync_settings(ui)?;
                         Ok(())
                     })
                     .inner?;
             }
             Page::Discover => {
-                let (used, pending, limit) = self.lib.new_quota()?;
-                ui.weak(format!(
-                    "New today: {used} rated + {pending} waiting · {} left of {limit}",
-                    limit.saturating_sub(used + pending)
-                ));
                 if self.discovery.show(ui, &self.lib)? {
                     self.reload()?;
                 }
             }
-            Page::DiscoveryStats => discovery::statistics(ui, &self.lib)?,
+            Page::DiscoveryStats => {
+                if self.coverage.show(ui, &self.lib)? {
+                    self.reload()?;
+                }
+            }
             Page::Grammar => self.grammar.show(ui, &self.lib, self.reverse)?,
             Page::AddWord => self.show_add_word(ui)?,
             Page::Words => {
@@ -1211,7 +1178,7 @@ impl App {
                     self.msg.clear();
                 }
                 if let Some(e) = edit {
-                    self.editor(e);
+                    self.editor(e)?;
                 }
             }
             Page::Preview => {
@@ -1224,8 +1191,16 @@ impl App {
                         .max_height((ui.available_height() - 62.).max(50.))
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            study::card(ui, &self.lib, e, self.preview_answer, false, self.reverse);
-                            study::statistics(ui, e);
+                            study::card(
+                                ui,
+                                &self.lib,
+                                e,
+                                self.preview_answer,
+                                false,
+                                self.reverse,
+                                None,
+                            );
+                            study::statistics(ui, &self.lib, e);
                         });
                     if ui
                         .add_sized(
@@ -1345,14 +1320,41 @@ impl eframe::App for App {
         if std::env::var_os("VT_SYNC_DISABLED").is_some() {
             return;
         }
+        use std::time::{Duration, Instant};
+        // An unreachable share must not keep the window open. Sync runs on a
+        // worker and is abandoned at the deadline: every local write is one
+        // SQLite transaction and an unacknowledged upload is recognised on the
+        // next start, so giving up never corrupts the library.
+        let deadline = Instant::now() + Duration::from_secs(4);
+        let finished = |worker: &std::thread::JoinHandle<Result<bool>>| {
+            while !worker.is_finished() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            worker.is_finished()
+        };
         if let Some(worker) = self.syncing.take() {
+            if !finished(&worker) {
+                eprintln!("Android sync pending: the share did not answer before exit");
+                return;
+            }
             self.synced_once = matches!(worker.join(), Ok(Ok(_)));
         }
-        if (!self.synced_once || self.sync_changes != self.lib.db.total_changes())
-            && let Ok(root) = data_root()
-            && let Ok(folder) = sync::folder()
-            && let Err(e) = sync::run(&root.join("VocabularyTrainer"), &folder)
-        {
+        if self.synced_once && self.sync_changes == self.lib.db.total_changes() {
+            return;
+        }
+        let Ok(root) = data_root().map(|r| r.join("VocabularyTrainer")) else {
+            return;
+        };
+        if !matches!(sync::share(&root), Ok(Some(_))) {
+            return;
+        }
+        let Ok(folder) = sync::folder() else {
+            return;
+        };
+        let worker = std::thread::spawn(move || sync::run(&root, &folder, false));
+        if !finished(&worker) {
+            eprintln!("Android sync pending: the share did not answer before exit");
+        } else if let Ok(Err(e)) = worker.join() {
             eprintln!("Android sync pending: {e:#}");
         }
     }
@@ -1400,12 +1402,15 @@ fn run_app(#[cfg(target_os = "android")] activity: android_activity::AndroidApp)
     let lib = Library::open(&data_root()?.join("VocabularyTrainer"))?;
     #[cfg(not(target_os = "android"))]
     if std::env::args().nth(1).as_deref() == Some("--sync") {
-        sync::run(&data_root()?.join("VocabularyTrainer"), &sync::folder()?)?;
+        sync::run(&data_root()?.join("VocabularyTrainer"), &sync::folder()?, false)?;
         println!("Synced with Android.");
         return Ok(());
     }
     let mut app = App {
         discovery: Default::default(),
+        statistics: Default::default(),
+        coverage: Default::default(),
+        answer_started: std::time::Instant::now(),
         reverse: lib.db.query_row(
             "SELECT reverse FROM presentation_settings WHERE id=1",
             [],
@@ -1418,8 +1423,13 @@ fn run_app(#[cfg(target_os = "android")] activity: android_activity::AndroidApp)
         sync_due: std::time::Instant::now(),
         sync_changes: 0,
         synced_once: false,
+        sync_share: sync::share(&data_root()?.join("VocabularyTrainer"))
+            .ok()
+            .flatten()
+            .map(|s| s.to_string())
+            .unwrap_or_default(),
         tense_stats: None,
-        round: None,
+        tense_stats_key: None,
         lib,
         rows: vec![],
         page: Page::Study,
@@ -1429,20 +1439,25 @@ fn run_app(#[cfg(target_os = "android")] activity: android_activity::AndroidApp)
         edit: Entry::default(),
         options: vec![],
         lookup: String::new(),
+        manual_meaning: String::new(),
+        manual_en: String::new(),
+        manual_ru: String::new(),
+        manual_pos: String::new(),
         meanings: vec![],
         filter: String::new(),
         band: 0,
         active: String::new(),
-        day: Local::now().date_naive(),
+        day: library::study_day(Utc::now()),
         limit: 50,
         done: 0,
         new_limit: 50,
-        learning: Default::default(),
         new_done: 0,
         preview_id: String::new(),
         preview_answer: false,
         preview_for: (String::new(), false),
         preview_items: vec![],
+        example_alt: HashMap::new(),
+        leech: None,
     };
     if let Err(err) = app.lib.refresh_dictionary() {
         app.msg = err.to_string();

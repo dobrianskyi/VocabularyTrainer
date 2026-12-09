@@ -39,11 +39,12 @@ impl WordCard {
             .or(dictionary_ipa)
             .and_then(|s| s.split(" · ").next())
             .map(str::to_owned);
-        let definitions = senses
+        let mut definitions: Vec<Definition> = senses
             .into_iter()
             .map(|sense| {
                 let mut examples: Vec<_> = lib
-                    .curated(head, &sense.meaning)
+                    .curated_for_part(head, &sense.meaning, Some(&sense.pos))
+                    .into_iter().flatten()
                     .take(2)
                     .map(|(en, ru)| (en.to_owned(), Some(ru.to_owned())))
                     .collect();
@@ -57,7 +58,7 @@ impl WordCard {
                     examples.push((sense.example.clone(), lib.example_translation(head, sense)));
                 }
                 if examples.iter().all(|(_, ru)| ru.is_none())
-                    && let Ok(Some((en, ru))) = lib.hover_example(head, &sense.meaning)
+                    && let Ok(Some((en, ru))) = lib.hover_example(head, &sense.meaning, &sense.pos)
                 {
                     examples.retain(|(old, _)| old != &en);
                     examples.insert(0, (en, Some(ru)));
@@ -69,6 +70,17 @@ impl WordCard {
                 }
             })
             .collect();
+        // User-authored entries are part of the dictionary immediately, including words
+        // absent from the embedded lexicon.
+        if let Ok(mut stmt) = lib.db.prepare("SELECT meaning,pos,en,ru FROM dictionary_entries WHERE word=? OR word=? ORDER BY rowid")
+            && let Ok(rows) = stmt.query_map(rusqlite::params![head,spoken],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?))) {
+                for (meaning,part,en,ru) in rows.flatten() {
+                    if !definitions.iter().any(|d|d.meaning==meaning && d.part==part) {
+                        definitions.push(Definition {part,meaning, examples: if en.is_empty(){vec![]}else{vec![(en,(!ru.is_empty()).then_some(ru))]} });
+                    }
+                }
+            }
+
         let expression = tag
             .filter(|(r, _)| text[r.clone()].contains(' '))
             .and_then(|(r, _)| {
@@ -108,7 +120,8 @@ impl WordCard {
         // font glyph. Filled when the sense is already in study, outline
         // otherwise.
         let star_button = |ui: &mut Ui, saved: bool| {
-            let (rect, response) = ui.allocate_exact_size(egui::vec2(30., 30.), egui::Sense::click());
+            let (rect, response) =
+                ui.allocate_exact_size(egui::vec2(30., 30.), egui::Sense::click());
             if response.hovered() {
                 ui.painter()
                     .rect_filled(rect, 8., ui.visuals().widgets.hovered.bg_fill);
@@ -117,8 +130,7 @@ impl WordCard {
             let mut points = Vec::with_capacity(10);
             for i in 0..10 {
                 let radius = if i % 2 == 0 { 10. } else { 4.4 };
-                let angle =
-                    -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.;
+                let angle = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.;
                 points.push(center + egui::vec2(angle.cos() * radius, angle.sin() * radius));
             }
             let gold = egui::Color32::from_rgb(232, 185, 62);
@@ -145,22 +157,19 @@ impl WordCard {
             response.on_hover_text("Add to study")
         };
         let mut star = |ui: &mut Ui, word: &str, meaning: &str| {
-            ui.with_layout(
-                egui::Layout::right_to_left(Align::Center),
-                |ui| {
-                    let saved: bool = lib
-                        .db
-                        .query_row(
-                            "SELECT EXISTS(SELECT 1 FROM cards WHERE word=? AND meaning=?)",
-                            rusqlite::params![normalize(word), normalize(meaning)],
-                            |r| r.get(0),
-                        )
-                        .unwrap_or(false);
-                    if star_button(ui, saved).clicked() {
-                        pick = Some((word.to_owned(), meaning.to_owned()));
-                    }
-                },
-            );
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                let saved: bool = lib
+                    .db
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM cards WHERE word=? AND meaning=?)",
+                        rusqlite::params![normalize(word), normalize(meaning)],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or(false);
+                if star_button(ui, saved).clicked() {
+                    pick = Some((word.to_owned(), meaning.to_owned()));
+                }
+            });
         };
         let example = |ui: &mut Ui, en: &str| {
             if actions {
@@ -212,6 +221,9 @@ impl WordCard {
                         }
                     });
                     ui.label(RichText::new(&item.meaning).size(15.));
+                    if item.part == "verb" {
+                        crate::verbs::show(ui, &lib.lexicon, &self.head, &item.meaning);
+                    }
                     for (en, ru) in &item.examples {
                         ui.add_space(2.);
                         example(ui, en);

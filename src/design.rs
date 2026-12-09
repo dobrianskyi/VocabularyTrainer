@@ -1,4 +1,4 @@
-use eframe::egui::{self, Color32, FontId, RichText, Ui};
+use eframe::egui::{self, Color32, RichText, Ui};
 
 pub fn accent(ui: &Ui) -> Color32 {
     if ui.visuals().dark_mode {
@@ -13,6 +13,43 @@ pub fn surface(ui: &Ui) -> egui::Frame {
         .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
         .corner_radius(14)
         .inner_margin(16)
+}
+pub fn stats_table(ui: &mut Ui, id: &str, rows: &[(&str, String)]) {
+    egui::Frame::new()
+        .fill(ui.visuals().faint_bg_color)
+        .corner_radius(8)
+        .inner_margin(8)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let width = (ui.available_width() - 16.).max(80.);
+            let left = (width * 0.48).min(240.);
+            let right = width - left;
+            egui::Grid::new(id)
+                .min_col_width(0.)
+                .striped(true)
+                .spacing([16., 4.])
+                .show(ui, |ui| {
+                    for (label, value) in rows {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(left, 0.),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                ui.set_max_width(left);
+                                ui.add(egui::Label::new(*label).wrap());
+                            },
+                        );
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(right, 0.),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                ui.set_max_width(right);
+                                ui.add(egui::Label::new(RichText::new(value).strong()).wrap());
+                            },
+                        );
+                        ui.end_row();
+                    }
+                });
+        });
 }
 pub fn primary(text: &str) -> egui::Button<'_> {
     egui::Button::new(
@@ -38,6 +75,12 @@ pub fn rating_buttons(ui: &mut Ui) -> Option<crate::library::Rating> {
                     [ui.available_width(), 52.],
                     egui::Button::new(RichText::new(label).size(19.)),
                 )
+                .on_hover_text(match rating {
+                    Rating::Again => "Не вспомнил или ответил неправильно",
+                    Rating::Hard => "Ответил правильно, но с большим трудом",
+                    Rating::Good => "Ответил правильно с обычным усилием",
+                    Rating::Easy => "Ответил правильно сразу, без усилий",
+                })
                 .clicked()
             {
                 selected = Some(rating);
@@ -48,64 +91,59 @@ pub fn rating_buttons(ui: &mut Ui) -> Option<crate::library::Rating> {
 }
 
 /// Short interval labels for the rating buttons: now, 5m, 3h, 2d, 3w.
-pub fn interval_text(mut secs: i64) -> String {    secs = secs.max(0);
+pub fn interval_text(mut secs: i64) -> String {
+    secs = secs.max(0);
     if secs < 60 {
         return "now".into();
     }
-    let minute = secs / 60;
+    let minute = (secs as f64 / 60.0).round() as i64;
     if minute < 90 {
         return format!("{minute}m");
     }
     let hour = minute / 60;
-    if hour < 48 {
+    if hour < 24 {
         return format!("{hour}h");
     }
     let day = hour / 24;
-    if day < 14 {
+    // Anki: whole days below a month, then months and years with one decimal.
+    if day < 30 {
         return format!("{day}d");
     }
-    format!("{}w", day / 7)
-}
-
-/// One-line anchors so every grade is a deliberate choice.
-pub fn rating_anchor(rating: crate::library::Rating) -> &'static str {
-    use crate::library::Rating;
-    match rating {
-        Rating::Again => "не вспомнил",
-        Rating::Hard => "вспомнил с трудом",
-        Rating::Good => "вспомнил",
-        Rating::Easy => "знаю как родное",
+    let one = |value: f64, unit: &str| {
+        let text = format!("{value:.1}");
+        format!("{}{unit}", text.strip_suffix(".0").unwrap_or(&text))
+    };
+    if day < 365 {
+        return one(day as f64 / 30.0, "mo");
     }
+    one(day as f64 / 365.0, "y")
 }
 
 /// Rating buttons with the predicted interval on the first line and a
 /// Russian anchor on the second, so every grade is a deliberate choice.
 pub fn rating_buttons_intervals(
     ui: &mut Ui,
-    items: &[(crate::library::Rating, String, String)],
+    items: &[(crate::library::Rating, String)],
 ) -> Option<crate::library::Rating> {
+    use crate::library::Rating;
+    let ordered: Vec<_> = [Rating::Again, Rating::Hard, Rating::Good, Rating::Easy]
+        .into_iter()
+        .filter_map(|rating| items.iter().find(|(r, _)| *r == rating))
+        .collect();
     let mut selected = None;
-    ui.columns(items.len().max(1), |cols| {
-        for (ui, (rating, interval, anchor)) in cols.iter_mut().zip(items) {
-            let mut job = egui::text::LayoutJob::default();
-            job.append(
-                &format!("{rating:?} · {interval}"),
-                0.,
-                egui::TextFormat::simple(
-                    FontId::proportional(16.),
-                    ui.visuals().strong_text_color(),
-                ),
-            );
-            job.append(
-                &format!("\n{anchor}"),
-                0.,
-                egui::TextFormat::simple(
-                    FontId::proportional(12.),
-                    ui.visuals().weak_text_color(),
-                ),
-            );
+    ui.columns(ordered.len().max(1), |cols| {
+        for (ui, (rating, interval)) in cols.iter_mut().zip(ordered) {
             if ui
-                .add_sized([ui.available_width(), 56.], egui::Button::new(job))
+                .add_sized(
+                    [ui.available_width(), 52.],
+                    egui::Button::new(RichText::new(format!("{rating:?} · {interval}")).size(18.)),
+                )
+                .on_hover_text(match rating {
+                    Rating::Again => "Не вспомнил или ответил неправильно",
+                    Rating::Hard => "Ответил правильно, но с большим трудом",
+                    Rating::Good => "Ответил правильно с обычным усилием",
+                    Rating::Easy => "Ответил правильно сразу, без усилий",
+                })
                 .clicked()
             {
                 selected = Some(*rating);

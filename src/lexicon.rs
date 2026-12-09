@@ -17,7 +17,8 @@ pub struct Sense {
 
 pub struct Lexicon {
     parts: HashMap<String, Vec<String>>,
-    russian: HashMap<String, String>,
+    /// Sorted (form, lemma) pairs; a form may have several lemmas.
+    russian: Vec<(&'static str, &'static str)>,
     forms: HashMap<String, String>,
     senses: HashMap<String, Vec<Sense>>,
 }
@@ -48,11 +49,43 @@ impl Lexicon {
                 }
             }
         }
-        let russian = unpack(include_bytes!("../assets/ru-lemmas.tsv.gz"))?
-            .lines()
-            .filter_map(|s| s.split_once('\t'))
-            .map(|(w, l)| (normalize(w), normalize(l)))
-            .collect();
+        // Authored additions are visible in every dictionary view, not only Discovery.
+        for line in include_str!("../assets/frequency-glosses.tsv").lines() {
+            let f: Vec<_> = line.split('\t').collect();
+            if f.len() < 3 {
+                continue;
+            }
+            let tags = parts.entry(f[0].to_owned()).or_default();
+            if !tags.iter().any(|p| p == f[1]) {
+                tags.insert(0, f[1].to_owned());
+            }
+            let entries = senses.entry(f[0].to_owned()).or_default();
+            let meaning = normalize(f[2]);
+            entries.retain(|s| s.meaning != meaning);
+            entries.insert(
+                0,
+                Sense {
+                    meaning,
+                    pos: f[1].into(),
+                    example: f.get(3).unwrap_or(&"").to_string(),
+                    ipa: String::new(),
+                },
+            );
+        }
+        for (form, base) in crate::verbs::irregular_aliases() {
+            if !parts.contains_key(&form)
+                && parts
+                    .get(&base)
+                    .is_some_and(|tags| tags.iter().any(|p| p == "verb"))
+            {
+                forms.entry(form).or_insert(base);
+            }
+        }
+        // Already lower-case, ё-folded and sorted by build-ru-lemmas.py; kept
+        // for the whole run, so the text is leaked instead of copied per entry.
+        let text: &'static str = Box::leak(unpack(include_bytes!("../assets/ru-lemmas.tsv.gz"))?.into_boxed_str());
+        let russian: Vec<_> = text.lines().filter_map(|s| s.split_once('\t')).collect();
+        debug_assert!(russian.windows(2).all(|w| w[0] <= w[1]));
         Ok(Self {
             parts,
             russian,
@@ -318,13 +351,30 @@ impl Lexicon {
             .find(|(span, _)| *span == target)
             .is_none_or(|(_, pos)| *pos == sense.pos)
     }
+    /// Every dictionary form of a Russian word form («моя» → мой, мыть).
+    fn ru_lemmas<'a>(&'a self, form: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+        let start = self.russian.partition_point(|(f, _)| *f < form);
+        self.russian[start..].iter().take_while(move |(f, _)| *f == form).map(|(_, lemma)| *lemma)
+    }
     fn matches(&self, token: &str, goal: &str, ru: bool) -> bool {
         if token == goal {
             return true;
         }
         if ru {
-            return self.russian.get(token).map(String::as_str).unwrap_or(token)
-                == self.russian.get(goal).map(String::as_str).unwrap_or(goal);
+            let goals: Vec<&str> = self.ru_lemmas(goal).chain([goal]).collect();
+            if self.ru_lemmas(token).chain([token]).any(|lemma| goals.contains(&lemma)) {
+                return true;
+            }
+            // Short adjectives («совместимы», «готов») of words outside the
+            // table: compare them with the stem of the full form.
+            // Short forms drop one н of -нн- (уверенный → уверен).
+            return ["ый", "ий", "ой"].iter().filter_map(|end| goal.strip_suffix(end))
+                .flat_map(|stem| [Some(stem), stem.strip_suffix('н').filter(|s| s.ends_with('н'))])
+                .flatten()
+                .any(|stem| {
+                    stem.chars().count() > 2
+                        && token.strip_prefix(stem).is_some_and(|rest| matches!(rest, "" | "а" | "о" | "ы" | "и"))
+                });
         }
         if let Some(lemma) = self.forms.get(token) {
             return lemma == goal;
@@ -399,6 +449,25 @@ impl Lexicon {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn russian_meanings_are_found_in_any_form() -> Result<()> {
+        let lex = Lexicon::load()?;
+        for (sentence, meaning, word) in [
+            ("Мы были дома.", "быть", "были"),
+            ("Ты знаешь его?", "знать", "знаешь"),
+            ("У меня нет времени.", "время", "времени"),
+            ("Это моя сумка.", "мой", "моя"),
+            ("Мне нужна помощь.", "нужный", "нужна"),
+            ("Эти программы совместимы.", "совместимый", "совместимы"),
+            ("Они были неосведомлены об опасности.", "неосведомлённый", "неосведомлены"),
+            ("Это платье из льна.", "лён", "льна"),
+            ("Положи это туда.", "там, туда", "туда"),
+        ] {
+            let span = lex.span(sentence, meaning, true).unwrap_or_else(|| panic!("{meaning}: {sentence}"));
+            assert_eq!(&sentence[span], word);
+        }
+        Ok(())
+    }
     #[test]
     fn rivplayer_parts_keep_utf8_offsets_and_context() -> Result<()> {
         let lex = Lexicon::load()?;

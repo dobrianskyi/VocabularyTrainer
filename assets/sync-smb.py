@@ -10,10 +10,11 @@ from samba.samba3 import libsmb_samba_internal as smb, param
 
 
 def transfer():
-    action, folder = sys.argv[1:]
+    # The share is configured per device in the app and validated there.
+    action, host, share, folder = sys.argv[1:]
     credentials = Credentials()
     credentials.set_anonymous()
-    conn = smb.Conn("192.168.31.44", "share", lp=param.get_context(), creds=credentials)
+    conn = smb.Conn(host, share, lp=param.get_context(), creds=credentials)
     conn.settimeout(6000)
     path = folder + "\\library.json"
 
