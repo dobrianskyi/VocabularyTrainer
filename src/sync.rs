@@ -402,7 +402,7 @@ fn default_tables(schema: &[Table]) -> Tables {
     for (table, row) in [
         (
             "study_settings",
-            json!({"id":1,"daily_limit":50,"new_limit":50,"recall_goal":5,"daily_bonus":0,"new_bonus":0,"bonus_day":""}),
+            json!({"id":1,"daily_limit":200,"new_limit":15,"recall_goal":5,"daily_bonus":0,"new_bonus":0,"bonus_day":""}),
         ),
         (
             "presentation_settings",

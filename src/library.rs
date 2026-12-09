@@ -785,6 +785,7 @@ fn translate(script: &Path, dir: &Path, sentences: &[String]) -> Result<Vec<Stri
 
 /// Leech row: card id, word, meaning, lapses, paused.
 pub type Leech = (String, String, String, i64, bool);
+pub(crate) const AUTHORED_CREDIT: &str = "VocabularyTrainer · authored example";
 /// Anki's default leech threshold.
 pub const LEECH_LAPSES: i64 = 8;
 pub(crate) fn normalize(s: &str) -> String {
@@ -808,7 +809,7 @@ impl Library {
         }
         if !migration.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('study_settings') WHERE name='recall_goal')",[],|r|r.get::<_,bool>(0))? {
             migration.execute_batch("ALTER TABLE study_settings ADD COLUMN recall_goal INTEGER NOT NULL DEFAULT 5 CHECK(recall_goal BETWEEN 1 AND 50);
-                UPDATE study_settings SET daily_limit=max(daily_limit,50),new_limit=CASE WHEN new_limit=3 THEN 50 ELSE new_limit END")?;
+                UPDATE study_settings SET daily_limit=max(daily_limit,200),new_limit=CASE WHEN new_limit=3 THEN 15 ELSE new_limit END")?;
         }
         for (name, declaration) in [
             ("daily_bonus", "INTEGER NOT NULL DEFAULT 0"),
@@ -1193,12 +1194,43 @@ impl Library {
         let knowledge = WordKnowledge::load(&self.db)?;
         let mut changed = HashSet::new();
         for mut e in rows {
+            let word_only = normalize(&e.en) == normalize(&e.word)
+                && normalize(&e.ru) == normalize(&e.meaning);
+            // Authored sentences follow the bundled dictionary: a sentence that
+            // is still in it (including one chosen with the arrows) is kept;
+            // one from an older dictionary is replaced by the current first
+            // example of the same meaning, with its extra examples. History
+            // and the card identity are untouched.
+            if e.credit == AUTHORED_CREDIT && !word_only && !e.en.is_empty() {
+                let pool: Vec<(String, String)> = self.curated(&e.word, &e.meaning)?.collect();
+                if pool.is_empty() || pool.iter().any(|(en, ru)| *en == e.en && *ru == e.ru) {
+                    continue;
+                }
+                let (en, ru) = pool[0].clone();
+                let tx = self.db.unchecked_transaction()?;
+                let updated = tx.execute(
+                    "UPDATE cards SET en=?,ru=? WHERE id=? AND en=? AND ru=? AND credit=?",
+                    params![en, ru, e.id, e.en, e.ru, AUTHORED_CREDIT],
+                )?;
+                let extras: Vec<(String, String)> = tx
+                    .prepare("SELECT en,ru FROM lesson_examples WHERE card=? AND credit=?")?
+                    .query_map(params![e.id, AUTHORED_CREDIT], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<rusqlite::Result<_>>()?;
+                for (x_en, x_ru) in extras {
+                    if !pool.iter().any(|(en, ru)| *en == x_en && *ru == x_ru) {
+                        tx.execute("DELETE FROM lesson_examples WHERE card=? AND en=?", params![e.id, x_en])?;
+                    }
+                }
+                tx.commit()?;
+                if updated > 0 {
+                    changed.insert(e.id);
+                }
+                continue;
+            }
             let generated = !e.credit.is_empty()
                 || self
                     .curated(&e.word, &e.meaning)?
                     .any(|pair| pair == (e.en.clone(), e.ru.clone()));
-            let word_only = normalize(&e.en) == normalize(&e.word)
-                && normalize(&e.ru) == normalize(&e.meaning);
             if e.en.is_empty()
                 || word_only
                 || e.credit.to_lowercase().contains("tatoeba")
@@ -2370,6 +2402,27 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn old_authored_sentences_move_to_the_dictionary_and_chosen_ones_stay() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("vt-authored-migrate-{}", std::process::id()));
+        let lib = Library::open(&root)?;
+        lib.save(&Entry { word: "means".into(), meaning: "способ".into(),
+            en: "An old, loosely translated sentence.".into(), ru: "Старая вольная фраза.".into(),
+            credit: AUTHORED_CREDIT.into(), ..Default::default() })?;
+        let before = lib.rows()?.remove(0);
+        lib.refresh_dictionary()?;
+        let after = lib.rows()?.remove(0);
+        assert_eq!(after.en, "Email is a convenient means of communication.");
+        assert_eq!((&after.id, after.due, after.reviews), (&before.id, before.due, before.reviews));
+        // A dictionary sentence chosen with the arrows survives later refreshes.
+        let alt = lib.example_alts("means", "способ", "", &after.en, Some("noun"))?.remove(0);
+        lib.db.execute("UPDATE cards SET en=?,ru=? WHERE id=?", params![alt.0, alt.1, after.id])?;
+        lib.refresh_dictionary()?;
+        assert_eq!(lib.rows()?.remove(0).en, alt.0);
+        drop(lib);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+    #[test]
     fn new_quota_counts_rated_and_pending() -> Result<()> {
         let root = std::env::temp_dir().join(format!("vt-quota-{}", std::process::id()));
         let lib = Library::open(&root)?;
@@ -2382,10 +2435,10 @@ mod tests {
                 ..Default::default()
             })?;
         }
-        assert_eq!(lib.new_quota()?, (0, 2, 50));
+        assert_eq!(lib.new_quota()?, (0, 2, 15));
         let card = lib.rows()?.into_iter().find(|e| e.word == "first").unwrap();
         lib.grade(&card, Rating::Good, false)?;
-        assert_eq!(lib.new_quota()?, (1, 1, 50));
+        assert_eq!(lib.new_quota()?, (1, 1, 15));
         drop(lib);
         std::fs::remove_dir_all(root)?;
         Ok(())

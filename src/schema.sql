@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS study_settings (
     id INTEGER PRIMARY KEY CHECK(id=1), daily_limit INTEGER NOT NULL CHECK(daily_limit BETWEEN 1 AND 9999),
     daily_bonus INTEGER NOT NULL DEFAULT 0, new_bonus INTEGER NOT NULL DEFAULT 0,
     bonus_day TEXT NOT NULL DEFAULT '');
-INSERT OR IGNORE INTO study_settings(id,daily_limit) VALUES(1,20);
+INSERT OR IGNORE INTO study_settings(id,daily_limit) VALUES(1,200);
 CREATE INDEX IF NOT EXISTS reviews_by_date ON reviews(reviewed);
 CREATE TABLE IF NOT EXISTS dictionary_entries (
     word TEXT NOT NULL, meaning TEXT NOT NULL, pos TEXT NOT NULL,
