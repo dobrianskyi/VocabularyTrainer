@@ -7,7 +7,7 @@ lost with the nearest other tense (5 tab-separated fields); `assets/grammar-exam
 
 `assets/grammar-core.tsv` is the **base set**: three key examples per tense (statement, negative, question) in the
 same 7-field format, ids `core-<tag>-1…3`. The learner memorises them first (“Base · 3 per tense” in Speaking
-drills), then moves to the full drills. Base answers have their own review schedule but do not change the tense
+drills; it opens on statements only, negatives and questions are added from the sentence-type list), then moves to the full drills. Base answers have their own review schedule but do not change the tense
 score, which measures the full drills. Check it with `scripts/check-grammar.py --file assets/grammar-core.tsv`.
 
 The goal of every drill: **the learner sees why this tense is used here and turns the situation into English

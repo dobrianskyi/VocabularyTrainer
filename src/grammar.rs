@@ -557,6 +557,11 @@ impl Drill {
                 ui.selectable_value(&mut self.core, true, "Base · 3 key examples per tense");
                 ui.selectable_value(&mut self.core, false, "Full drills");
             });
+        // The base set starts with statements only: get the point of each tense
+        // first, then add negatives and questions from the sentence-type list.
+        if self.core != previous.2 {
+            self.kind = usize::from(self.core);
+        }
         let mut topics: Vec<_> = situations()
             .map(|s| s.tense)
             .collect::<HashSet<_>>()
@@ -661,7 +666,11 @@ impl Drill {
             return Ok(());
         };
         if self.core {
-            ui.weak("Base: learn these key examples first, then switch to Full drills.");
+            ui.weak(if self.kind == 1 {
+                "Base: statements first. Add negatives and questions in the sentence-type list, then switch to Full drills."
+            } else {
+                "Base: learn these key examples first, then switch to Full drills."
+            });
         }
         if self.rehearsal {
             ui.weak("Extra drill: practise freely. These answers do not change review intervals or count as independent recall evidence.");

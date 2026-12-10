@@ -1,6 +1,6 @@
 pkgname=vocabulary-trainer
 pkgver=0.1.0
-pkgrel=71
+pkgrel=72
 pkgdesc='Offline English vocabulary trainer for words saved from RivPlayer'
 arch=('x86_64')
 depends=('glibc' 'gcc-libs' 'libglvnd' 'libxkbcommon-x11' 'libx11' 'libxcursor' 'libxi' 'libxrandr' 'wayland' 'nodejs' 'samba' 'python')
