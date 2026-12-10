@@ -2322,6 +2322,11 @@ mod tests {
                     .map(|l| l.split('\t').nth(1).unwrap()),
             )
             .chain(
+                include_str!("../assets/grammar-core.tsv")
+                    .lines()
+                    .map(|l| l.split('\t').nth(4).unwrap()),
+            )
+            .chain(
                 include_str!("../assets/grammar-usage.tsv")
                     .lines()
                     .map(|l| l.split('\t').nth(2).unwrap()),

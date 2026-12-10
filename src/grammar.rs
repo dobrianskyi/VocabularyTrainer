@@ -24,8 +24,18 @@ impl Situation {
 }
 
 fn situations() -> impl Iterator<Item = Situation> {
-    include_str!("../assets/grammar-drills.tsv")
-        .lines()
+    bank(false)
+}
+
+/// The full drills, or the base set: three key examples per tense
+/// (statement, negative, question) to learn before the full drills.
+fn bank(core: bool) -> impl Iterator<Item = Situation> {
+    if core {
+        include_str!("../assets/grammar-core.tsv")
+    } else {
+        include_str!("../assets/grammar-drills.tsv")
+    }
+    .lines()
         .map(|line| {
             let fields: Vec<_> = line.split('\t').collect();
             let [id, tense, scene, russian, answer, form, reason] =
@@ -124,6 +134,7 @@ pub struct Drill {
     focus: String,
     kind: usize,
     reverse: bool,
+    core: bool,
     total: usize,
     completed: usize,
     retries: usize,
@@ -150,7 +161,7 @@ impl Drill {
         let mut ahead = Vec::new();
         let mut pools = HashMap::<&str, Vec<(i64, i64, Situation)>>::new();
         let mut available = Vec::new();
-        for item in situations().filter(|s| self.matches(*s)) {
+        for item in bank(self.core).filter(|s| self.matches(*s)) {
             let key = prompt_key(item.id, self.reverse);
             let (seen, time, text, tie): (i64, Option<i64>, Option<String>, i64) =
                 stmt.query_row([key], |r| {
@@ -251,10 +262,12 @@ impl Drill {
         let focus = self.focus.clone();
         let kind = self.kind;
         let reverse = self.reverse;
+        let core = self.core;
         *self = Self {
             focus,
             kind,
             reverse,
+            core,
             available,
             introduced: round.iter().map(|s| s.id).collect(),
             waiting: round.is_empty(),
@@ -317,7 +330,7 @@ impl Drill {
     }
     fn start_rehearsal(&mut self, db: &Connection) -> Result<()> {
         let mut choices = Vec::new();
-        for item in situations().filter(|s| self.matches(*s)) {
+        for item in bank(self.core).filter(|s| self.matches(*s)) {
             let tie: i64 = db.query_row("SELECT random()", [], |r| r.get(0))?;
             choices.push((tie, item));
         }
@@ -326,10 +339,12 @@ impl Drill {
         let focus = self.focus.clone();
         let kind = self.kind;
         let reverse = self.reverse;
+        let core = self.core;
         *self = Self {
             focus,
             kind,
             reverse,
+            core,
             rehearsal: true,
             total: round.len(),
             introduced: round.iter().map(|s| s.id).collect(),
@@ -408,7 +423,9 @@ impl Drill {
         }
         // An immediate retry still schedules the phrase, but the tense score
         // measures the first attempt at each situation in this round.
-        if !self.scored.contains(item.id) {
+        if self.core {
+            log["core"] = true.into();
+        } else if !self.scored.contains(item.id) {
             let signal: f64 = match rating {
                 Rating::Again => 1.0,
                 Rating::Hard => 0.75,
@@ -520,14 +537,26 @@ impl Drill {
         if self.reverse != reverse {
             let focus = self.focus.clone();
             let kind = self.kind;
+            let core = self.core;
             *self = Self {
                 focus,
                 kind,
                 reverse,
+                core,
                 ..Default::default()
             };
         }
-        let previous = (self.focus.clone(), self.kind);
+        let previous = (self.focus.clone(), self.kind, self.core);
+        egui::ComboBox::from_id_salt("grammar-set")
+            .selected_text(if self.core {
+                "Base · 3 per tense"
+            } else {
+                "Full drills"
+            })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.core, true, "Base · 3 key examples per tense");
+                ui.selectable_value(&mut self.core, false, "Full drills");
+            });
         let mut topics: Vec<_> = situations()
             .map(|s| s.tense)
             .collect::<HashSet<_>>()
@@ -572,7 +601,7 @@ impl Drill {
                     ui.selectable_value(&mut self.kind, i + 1, *label);
                 }
             });
-        if previous != (self.focus.clone(), self.kind) {
+        if previous != (self.focus.clone(), self.kind, self.core) {
             self.start(db, Utc::now().timestamp())?;
         }
 
@@ -631,6 +660,9 @@ impl Drill {
             }
             return Ok(());
         };
+        if self.core {
+            ui.weak("Base: learn these key examples first, then switch to Full drills.");
+        }
         if self.rehearsal {
             ui.weak("Extra drill: practise freely. These answers do not change review intervals or count as independent recall evidence.");
         }
@@ -885,6 +917,33 @@ mod tests {
                 .collect();
             assert!(pairs.len() >= 2, "Missing examples for {topic}");
         }
+    }
+    #[test]
+    fn base_set_has_one_of_each_kind_per_tense_and_leaves_tense_score_alone() -> Result<()> {
+        let full: HashSet<_> = situations().map(|s| s.id).collect();
+        let tenses: HashSet<_> = situations().map(|s| s.tense).collect();
+        for tense in &tenses {
+            let mut kinds: Vec<_> = bank(true)
+                .filter(|s| s.tense == *tense)
+                .map(sentence_kind)
+                .collect();
+            kinds.sort();
+            assert_eq!(kinds, [0, 1, 2], "{tense}");
+        }
+        assert!(bank(true).all(|s| tenses.contains(s.tense) && !full.contains(s.id)));
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(include_str!("schema.sql"))?;
+        let mut drill = Drill {
+            core: true,
+            ..Default::default()
+        };
+        drill.start(&db, Utc::now().timestamp())?;
+        assert!(drill.queue.iter().all(|s| s.id.starts_with("core-")));
+        drill.revealed = true;
+        drill.rate(&db, Rating::Again)?;
+        let skills: i64 = db.query_row("SELECT count(*) FROM grammar_skill", [], |r| r.get(0))?;
+        assert_eq!(skills, 0);
+        Ok(())
     }
     #[test]
     fn hinted_success_is_between_independent_success_and_a_miss() -> Result<()> {

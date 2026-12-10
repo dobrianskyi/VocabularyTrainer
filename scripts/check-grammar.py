@@ -5,6 +5,7 @@ Usage:
     scripts/check-grammar.py               # summary; non-zero exit on errors
     scripts/check-grammar.py --list        # every problem with its line number
     scripts/check-grammar.py --file X.tsv  # check a draft file instead
+    scripts/check-grammar.py --file assets/grammar-core.tsv  # the base set (3 per tense)
 """
 import argparse
 import collections
@@ -28,7 +29,7 @@ TAGS = {
 }
 FAMILIES = set('''eat cook sleep work read write call walk run swim drive bus train rain snow shop buy pay
 clean wash watch play study learn wait open close lose find meet leave arrive visit help start finish drink
-sing live move fix break send rest travel rent sell paint build grow'''.split())
+sing live move fix break send rest travel rent sell paint build grow core'''.split())
 NAMES = {'Tom', 'Anna', 'I'}
 MAX_WORDS, HARD_RANK, SOFT_RANK = 8, 3000, 1000
 
