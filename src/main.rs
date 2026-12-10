@@ -606,6 +606,13 @@ impl App {
         let root = data_root()?.join("VocabularyTrainer");
         let saved = sync::share(&root)?.map(|s| s.to_string()).unwrap_or_default();
         ui.horizontal(|ui| -> Result<()> {
+            // Android text input goes through the native dialog; an egui
+            // TextEdit never receives the soft keyboard there.
+            #[cfg(target_os = "android")]
+            ui.allocate_ui(egui::vec2(260., 46.), |ui| {
+                crate::mobile::edit_field(ui, "//server/share", &mut self.sync_share, false)
+            });
+            #[cfg(not(target_os = "android"))]
             ui.add(
                 egui::TextEdit::singleline(&mut self.sync_share)
                     .hint_text("//server/share")
@@ -1402,8 +1409,12 @@ fn run_app(#[cfg(target_os = "android")] activity: android_activity::AndroidApp)
     let lib = Library::open(&data_root()?.join("VocabularyTrainer"))?;
     #[cfg(not(target_os = "android"))]
     if std::env::args().nth(1).as_deref() == Some("--sync") {
-        sync::run(&data_root()?.join("VocabularyTrainer"), &sync::folder()?, false)?;
-        println!("Synced with Android.");
+        let changed = sync::run(&data_root()?.join("VocabularyTrainer"), &sync::folder()?, false)?;
+        println!("{}", if changed {
+            "Sync finished: this library was updated from the share."
+        } else {
+            "Sync finished: nothing new to exchange (an empty library is published by the first device that has words)."
+        });
         return Ok(());
     }
     let mut app = App {

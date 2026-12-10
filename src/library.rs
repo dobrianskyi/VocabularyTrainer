@@ -1209,7 +1209,13 @@ impl Library {
                 if pool.is_empty() || pool.iter().any(|(en, ru)| *en == e.en && *ru == e.ru) {
                     continue;
                 }
-                let (en, ru) = pool[0].clone();
+                // Prefer an example that contains the card's own meaning, so
+                // the highlight still works when the dictionary lists variants.
+                let (en, ru) = pool
+                    .iter()
+                    .find(|(_, ru)| self.lexicon.span(ru, &e.meaning, true).is_some())
+                    .unwrap_or(&pool[0])
+                    .clone();
                 let tx = self.db.unchecked_transaction()?;
                 let updated = tx.execute(
                     "UPDATE cards SET en=?,ru=? WHERE id=? AND en=? AND ru=? AND credit=?",
