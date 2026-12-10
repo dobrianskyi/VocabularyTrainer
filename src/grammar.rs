@@ -647,10 +647,20 @@ impl Drill {
                             .color(design::accent(ui)),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            for (label, direction, tooltip) in
-                                [("→", 1, "Next situation"), ("←", -1, "Previous situation")]
-                            {
-                                if ui.small_button(label).on_hover_text(tooltip).clicked() {
+                            // Painted arrows: the interface font has no arrow glyphs.
+                            for (direction, tooltip) in [(1i8, "Next situation"), (-1, "Previous situation")] {
+                                let response = ui
+                                    .add_sized([28., 24.], egui::Button::new(""))
+                                    .on_hover_text(tooltip);
+                                let center = response.rect.center();
+                                let dx = direction as f32;
+                                let stroke = egui::Stroke::new(1.6, ui.style().interact(&response).fg_stroke.color);
+                                ui.painter().line_segment([center - egui::vec2(6., 0.), center + egui::vec2(6., 0.)], stroke);
+                                ui.painter().line(
+                                    vec![center + egui::vec2(dx * 2., -4.), center + egui::vec2(dx * 6., 0.), center + egui::vec2(dx * 2., 4.)],
+                                    stroke,
+                                );
+                                if response.clicked() {
                                     self.swap(direction);
                                 }
                             }

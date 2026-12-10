@@ -2321,10 +2321,15 @@ mod tests {
                     .lines()
                     .map(|l| l.split('\t').nth(1).unwrap()),
             );
+        // Drills train choosing a tense, so answers stay short.
         assert!(sentences.clone().all(|s| s.split_whitespace().count() <= 9));
+        // Names (Anna, Paris) are not vocabulary: a capitalised word that is
+        // unknown in lower case is skipped.
         let rare: std::collections::BTreeSet<_> = sentences
             .flat_map(|s| s.split(|c: char| !c.is_alphabetic()))
-            .filter(|s| !s.is_empty() && lib.frequency_rank(s).unwrap_or(usize::MAX) > 3000)
+            .filter(|s| !s.is_empty())
+            .filter(|s| !(s.starts_with(char::is_uppercase) && lib.frequency_rank(&s.to_lowercase()).is_none()))
+            .filter(|s| lib.frequency_rank(s).unwrap_or(usize::MAX) > 3000)
             .collect();
         assert!(rare.is_empty(), "Outside the top 3,000: {rare:?}");
         drop(lib);
