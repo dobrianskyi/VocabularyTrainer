@@ -1,8 +1,9 @@
 # Tense drills
 
 `assets/grammar-drills.tsv` holds the speaking drills: a short situation in Russian, a Russian sentence to say
-in English, the English answer, the tense form and a one-line reason. `assets/grammar-usage.tsv` explains each
-tense («зачем и что подчёркиваем»); `assets/grammar-examples.tsv` has 4–6 model sentences per tense.
+in English, the English answer, the tense form and a one-line reason. `assets/grammar-usage.tsv` gives each
+tense a short card: what it is for (Зачем?), one model sentence with its translation, and what would be
+lost with the nearest other tense (5 tab-separated fields); `assets/grammar-examples.tsv` has 4–6 model sentences per tense.
 
 The goal of every drill: **the learner sees why this tense is used here and turns the situation into English
 quickly.** It trains choosing the tense, not remembering words: short sentences, the simplest words, one

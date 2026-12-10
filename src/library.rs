@@ -2320,6 +2320,11 @@ mod tests {
                 include_str!("../assets/grammar-examples.tsv")
                     .lines()
                     .map(|l| l.split('\t').nth(1).unwrap()),
+            )
+            .chain(
+                include_str!("../assets/grammar-usage.tsv")
+                    .lines()
+                    .map(|l| l.split('\t').nth(2).unwrap()),
             );
         // Drills train choosing a tense, so answers stay short.
         assert!(sentences.clone().all(|s| s.split_whitespace().count() <= 9));

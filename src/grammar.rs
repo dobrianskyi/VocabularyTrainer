@@ -42,11 +42,30 @@ fn situations() -> impl Iterator<Item = Situation> {
         })
 }
 
-fn usage_note(tense: &str) -> Option<&'static str> {
-    include_str!("../assets/grammar-usage.tsv")
-        .lines()
-        .filter_map(|line| line.split_once('\t'))
-        .find_map(|(topic, note)| (topic == tense).then_some(note))
+/// What a tense is for: purpose, a model sentence and what would be lost
+/// with the nearest other tense (assets/grammar-usage.tsv).
+#[derive(Clone, Copy)]
+struct Usage {
+    why: &'static str,
+    en: &'static str,
+    ru: &'static str,
+    instead: &'static str,
+}
+
+fn usage_note(tense: &str) -> Option<Usage> {
+    include_str!("../assets/grammar-usage.tsv").lines().find_map(|line| {
+        let [topic, why, en, ru, instead] = line.split('\t').collect::<Vec<_>>()[..] else {
+            return None;
+        };
+        (topic == tense).then_some(Usage { why, en, ru, instead })
+    })
+}
+
+fn usage_card(ui: &mut Ui, lib: &crate::library::Library, note: Usage) {
+    ui.label(RichText::new(format!("Зачем? {}", note.why)).strong());
+    crate::study::english(ui, lib, note.en, 18., None, false);
+    ui.weak(note.ru);
+    ui.add(egui::Label::new(format!("А если сказать {}", note.instead)).wrap());
 }
 
 fn examples(ui: &mut Ui, lib: &crate::library::Library, item: Situation) {
@@ -559,7 +578,7 @@ impl Drill {
 
         if let Some(note) = usage_note(&self.focus) {
             egui::CollapsingHeader::new("Rule reference · counts as a hint").show(ui, |ui| {
-                ui.label(note);
+                usage_card(ui, lib, note);
                 self.hint = true;
             });
         }
@@ -726,11 +745,11 @@ impl Drill {
                         ui.separator();
                         if let Some(note) = usage_note(item.tense) {
                             ui.label(
-                                RichText::new("When to use it")
+                                RichText::new(format!("{} — зачем", item.tense))
                                     .size(14.)
                                     .color(design::accent(ui)),
                             );
-                            ui.add(egui::Label::new(note).wrap());
+                            usage_card(ui, lib, note);
                             ui.separator();
                         }
                         ui.small(format!("More examples · {}", item.tense));
@@ -848,7 +867,7 @@ mod tests {
         }
         for topic in topics {
             assert!(
-                usage_note(topic).is_some_and(|note| !note.trim().is_empty()),
+                usage_note(topic).is_some_and(|n| [n.why, n.en, n.ru, n.instead].iter().all(|s| !s.trim().is_empty())),
                 "Missing usage note for {topic}"
             );
             let pairs: HashSet<_> = include_str!("../assets/grammar-examples.tsv")
