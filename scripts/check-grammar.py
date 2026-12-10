@@ -101,14 +101,21 @@ def main():
         missing = [t for t in expand(form) if t not in tokens]   # won't be cooking -> will not be cooking
         if missing:
             report('E', 'форма не совпадает с ответом', n, f'{form} | {en}')
-        if len(scene) > 120:
-            report('E', 'ситуация длиннее 120 символов', n, scene)
-        elif len(scene) > 90:
-            report('W', 'ситуация длинновата (больше 90 символов)', n, scene)
+        if len(scene) > 100:
+            report('E', 'строка смысла длиннее 100 символов', n, scene)
+        elif len(scene) > 75:
+            report('W', 'строка смысла длинновата (больше 75 символов)', n, scene)
         if len(en.split()) > 6:
             report('W', 'ответ длиннее 6 слов (лучше короче)', n, en)
-        if len(reason) > 320:
-            report('W', 'объяснение длинновато (больше 320 символов)', n, reason)
+        # The line above the phrase: the point to convey, never the tense itself.
+        if re.search(r'[A-Za-z]', scene):
+            report('E', 'в строке смысла нет английского и названий времён', n, scene)
+        if not reason.startswith('Суть:') or 'А если' not in reason:
+            report('E', 'объяснение: «Суть: … А если сказать … — …»', n, reason)
+        if len(reason) > 220:
+            report('E', 'объяснение длиннее 220 символов', n, reason)
+        elif len(reason) > 170:
+            report('W', 'объяснение длинновато (больше 170 символов)', n, reason)
         if en.lower().rstrip('.!?') in scene.lower():
             report('E', 'ситуация содержит ответ', n, scene)
         per_tense[tense][kind(en)] += 1

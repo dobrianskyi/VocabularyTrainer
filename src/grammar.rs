@@ -686,7 +686,13 @@ impl Drill {
                         });
                     });
                     if !reverse {
-                        ui.weak(item.scene);
+                        // The point the speaker wants to make; the tense is left to guess.
+                        ui.label(
+                            RichText::new(format!("Смысл: {}", item.scene))
+                                .size(16.)
+                                .italics()
+                                .color(design::accent(ui)),
+                        );
                     }
                     ui.add_space(5.);
                     let fill = if ui.visuals().dark_mode {

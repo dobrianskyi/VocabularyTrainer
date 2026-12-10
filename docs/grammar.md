@@ -1,6 +1,6 @@
 # Tense drills
 
-`assets/grammar-drills.tsv` holds the speaking drills: a short situation in Russian, a Russian sentence to say
+`assets/grammar-drills.tsv` holds the speaking drills: a meaning line in Russian, a Russian sentence to say
 in English, the English answer, the tense form and a one-line reason. `assets/grammar-usage.tsv` gives each
 tense a short card: what it is for (Зачем?), one model sentence with its translation, and what would be
 lost with the nearest other tense (5 tab-separated fields); `assets/grammar-examples.tsv` has 4–6 model sentences per tense.
@@ -19,16 +19,17 @@ id	tense	situation (ru)	sentence (ru)	answer (en)	form	reason (ru)
   `tag` the tense tag, `n` a number: `bus-pastperf-1`. Drills of one family in different tenses let the learner
   compare tenses on the same action.
 - **tense** — exactly one of the names in `grammar-usage.tsv`.
-- **situation** — 1–2 very short Russian sentences (up to 90 characters) that make the purpose of the tense
-  visible: the timeline (what happened first), the moment (right now / at eight yesterday), the habit
-  (every morning), the result that matters now, the plan already made. It must not contain the answer.
+- **situation** — the meaning line shown above the sentence as «Смысл: …»: one short Russian sentence (up to 75
+  characters, at most 100) saying what the speaker wants to convey — the point that decides the tense (it happened
+  first, it is going on right now, it is a habit, the result matters now, the plan was made earlier). No English, no
+  tense names, no words of the answer.
 - **sentence** — what to say, in natural Russian, close to the English answer.
 - **answer** — the most natural English sentence, **at most 8 words, preferably 4–6**, words from the most frequent ~1,000
   (never rarer than the first 3,000 of `english-frequency.txt`). Contractions as people speak: *I’ve*, *didn’t*.
 - **form** — the verb form being trained, as it appears in the answer: `had left`, `am cooking`, `did … go`.
-- **reason** — 1–2 short Russian sentences: what this tense emphasises here, and, if useful, what the nearest
-  other tense would mean instead. Example: «Сначала ушёл автобус, потом пришёл ты. Had left показывает то, что
-  случилось раньше другого прошлого события.»
+- **reason** — shown after the answer, strictly `Суть: <the point>. А если сказать <the answer in the nearest other
+  tense> — «<what it would mean>»: пропадёт «<what is lost>».`, up to 170 characters (at most 220). Example: «Суть: поезд
+  ушёл раньше, чем ты пришёл. А если сказать The train left when I came — «ушёл, как я пришёл»: пропадёт «я опоздал».»
 
 ## Rules
 
