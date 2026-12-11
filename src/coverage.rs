@@ -10,18 +10,21 @@ use eframe::egui::{self, Ui};
 use rusqlite::{Connection, OptionalExtension};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-pub(crate) const FREQUENCY: &str = include_str!("../assets/english-frequency.txt");
+/// The learner frequency list, one word per line, most frequent first.
+pub(crate) fn frequency() -> &'static str {
+    crate::dictionary::text("frequency")
+}
 /// Only automatically unambiguous word forms are folded; independent
 /// headwords such as the noun/verb "saw" remain separate.
 pub(crate) fn frequency_head(word: &str) -> &str {
     static ALIASES: std::sync::OnceLock<HashMap<&'static str, &'static str>> = std::sync::OnceLock::new();
-    ALIASES.get_or_init(|| include_str!("../assets/frequency-verb-aliases.tsv")
+    ALIASES.get_or_init(|| crate::dictionary::text("frequency_aliases")
         .lines().filter_map(|line| line.split_once('\t')).collect())
         .get(word).copied().unwrap_or(word)
 }
 pub(crate) fn frequency_position(word: &str) -> Option<usize> {
     static RANKS: std::sync::OnceLock<HashMap<&'static str, usize>> = std::sync::OnceLock::new();
-    RANKS.get_or_init(|| FREQUENCY.lines().enumerate().map(|(i, word)| (word, i + 1)).collect())
+    RANKS.get_or_init(|| frequency().lines().enumerate().map(|(i, word)| (word, i + 1)).collect())
         .get(frequency_head(word)).copied()
 }
 fn key(word: &str) -> String {
@@ -33,7 +36,7 @@ pub(crate) fn is_function_word(word: &str) -> bool {
     static ITEMS: std::sync::OnceLock<HashSet<&'static str>> = std::sync::OnceLock::new();
     ITEMS
         .get_or_init(|| {
-            include_str!("../assets/frequency-glosses.tsv")
+            crate::dictionary::text("glosses")
                 .lines()
                 .filter_map(|line| {
                     let mut f = line.split('\t');
@@ -49,7 +52,7 @@ fn gloss_kind(word: &str) -> Option<&'static str> {
         std::sync::OnceLock::new();
     ITEMS
         .get_or_init(|| {
-            include_str!("../assets/frequency-glosses.tsv")
+            crate::dictionary::text("glosses")
                 .lines()
                 .filter_map(|line| {
                     let mut f = line.split('\t');
@@ -408,12 +411,12 @@ impl Profile {
             }
             target.pairs.extend(source.pairs);
         }
-        let ranks: HashMap<_, _> = FREQUENCY
+        let ranks: HashMap<_, _> = frequency()
             .lines()
             .enumerate()
             .map(|(i, w)| (w, i + 1))
             .collect();
-        let mut words: Vec<_> = FREQUENCY.lines().map(|w| w.to_owned()).collect();
+        let mut words: Vec<_> = frequency().lines().map(|w| w.to_owned()).collect();
         let mut outside: Vec<_> = sources
             .keys()
             .filter(|w| !ranks.contains_key(w.as_str()))
@@ -514,7 +517,7 @@ impl Profile {
 
 pub(crate) fn band_label(band: usize) -> String {
     let start = band * 1000 + 1;
-    let end = ((band + 1) * 1000).min(FREQUENCY.lines().count());
+    let end = ((band + 1) * 1000).min(frequency().lines().count());
     format!("{}–{}", thousands(start as f64), thousands(end as f64))
 }
 pub(crate) fn thousands(value: f64) -> String {
@@ -641,7 +644,7 @@ impl View {
         egui::ScrollArea::vertical().id_salt("word-coverage").show(ui,|ui|->Result<()> {
             ui.heading("Frequency-list positions");
             ui.label(egui::RichText::new(headline(&p.estimate)).strong());
-            ui.weak(format!("All {} entries are included. Learning does not mean mastered.", FREQUENCY.lines().count()));
+            ui.weak(format!("All {} entries are included. Learning does not mean mastered.", frequency().lines().count()));
             ui.weak("Verb forms are grouped where the base form is unambiguous; other word forms remain separate.");
             for (i,band) in p.bands.iter().enumerate() {
                 let estimate = &p.estimate.bands[i];
@@ -796,7 +799,7 @@ mod tests {
     fn coverage_ui_fits_a_phone_and_exposes_all_pending_pages() -> Result<()> {
         let root = std::env::temp_dir().join(format!("vt-word-coverage-ui-{}", std::process::id()));
         let lib = Library::open(&root)?;
-        for (i, w) in FREQUENCY.lines().take(40).enumerate() {
+        for (i, w) in frequency().lines().take(40).enumerate() {
             lib.db.execute(
                 "INSERT INTO discovery_answers VALUES(?1,0,1,?2,1)",
                 rusqlite::params![w, (i + 1) as i64],
@@ -997,7 +1000,7 @@ mod tests {
         assert_eq!(calibration(10, 10), 14. / 15.);
         let db = db()?;
         let now = Utc::now();
-        let band: Vec<_> = FREQUENCY.lines().take(1000).filter(|w| !is_excluded(w)).collect();
+        let band: Vec<_> = frequency().lines().take(1000).filter(|w| !is_excluded(w)).collect();
         // 20 known (4 of them checked: 3 remembered), 10 learn.
         for (i, w) in band.iter().take(30).enumerate() {
             db.execute(
@@ -1034,7 +1037,7 @@ mod tests {
         assert_eq!(b.size, 1000 - p.bands[0].excluded);
         let excluded: usize = p.bands.iter().map(|b| b.excluded).sum();
         // The bundled list is already curated (no names or fragments left).
-        assert!(FREQUENCY.lines().all(|w| !is_excluded(w)));
+        assert!(frequency().lines().all(|w| !is_excluded(w)));
         assert!(is_excluded("america") && is_excluded("mike"));
         assert_eq!(
             p.estimate.bands.iter().map(|b| b.size).sum::<usize>() + excluded,

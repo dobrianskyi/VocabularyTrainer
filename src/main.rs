@@ -1,5 +1,6 @@
 mod coverage;
 mod design;
+mod dictionary;
 mod discovery;
 mod grammar;
 mod learning;

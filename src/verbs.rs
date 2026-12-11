@@ -14,7 +14,7 @@ pub(crate) struct Forms {
 fn rows() -> &'static Vec<Forms> {
     static ROWS: OnceLock<Vec<Forms>> = OnceLock::new();
     ROWS.get_or_init(|| {
-        include_str!("../assets/verb-forms.tsv")
+        crate::dictionary::text("verb_forms")
             .lines()
             .filter_map(|line| {
                 let f: Vec<_> = line.split('\t').collect();

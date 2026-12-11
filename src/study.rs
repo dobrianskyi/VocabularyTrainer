@@ -349,11 +349,8 @@ pub fn card(
                             .filter(|s| !s.is_empty())
                             .or_else(|| lib.ipa.get(&e.word))
                         {
-                            ui.label(
-                                RichText::new(ipa.split(" · ").next().unwrap_or(ipa))
-                                    .font(FontId::new(22., FontFamily::Name("IPA".into())))
-                                    .color(ui.visuals().strong_text_color()),
-                            );
+                            let (ipa, russian) = lib.reading(&e.word, ipa);
+                            pronunciation(ui, &ipa, russian.as_deref(), 22.);
                         }
                     });
                 });
@@ -458,6 +455,31 @@ pub fn statistics(ui: &mut Ui, lib: &Library, e: &Entry) {
     });
 }
 
+/// IPA in the phonetic font, followed by the Russian-letter reading when
+/// there is one, on one right-aligned line: /həˈləʊ/ · хэло́у. Inside a
+/// right-to-left row the labels join that row.
+pub fn pronunciation(ui: &mut Ui, ipa: &str, russian: Option<&str>, size: f32) {
+    let draw = |ui: &mut Ui| {
+        if let Some(russian) = russian {
+            ui.label(RichText::new(russian).size(size * 0.8).color(ui.visuals().weak_text_color()))
+                .on_hover_text("Russian-letter reading");
+            ui.weak("·");
+        }
+        ui.label(
+            RichText::new(ipa)
+                .font(FontId::new(size, FontFamily::Name("IPA".into())))
+                .color(ui.visuals().strong_text_color()),
+        );
+    };
+    if ui.layout().main_dir() == egui::Direction::RightToLeft {
+        draw(ui);
+    } else {
+        // One line high, so a top-down parent does not centre it in all its free space.
+        let line = egui::vec2(ui.available_width(), size * 1.5);
+        ui.allocate_ui_with_layout(line, egui::Layout::right_to_left(egui::Align::Center), draw);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -504,3 +526,4 @@ mod tests {
         Ok(())
     }
 }
+

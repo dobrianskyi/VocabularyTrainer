@@ -69,3 +69,13 @@ is listed in the script.
 - About 1,700 pairs of synonyms share a Russian meaning (shout/yell — «кричать»). Their sentences differ,
   but a Russian-to-English card does not say which synonym is expected.
 - The rare end of the list sometimes has two examples per meaning and more formal vocabulary.
+
+## The dictionary database
+
+`scripts/build-dictionary-db.py OUTPUT.sqlite3.gz [AUTHORED_TSV]` turns the sources into one read-only SQLite
+file (tables `senses`, `forms`, `pronunciation`, `frequency`, `frequency_aliases`, `glosses`, `verb_forms`,
+`ru_lemmas`, `examples`; the script's docstring describes each). It also writes `OUTPUT.sqlite3.gz.version`, a hash of
+the contents. `build.rs` runs it for the apps (and with `tests/fixtures/authored-examples.tsv` for unit tests);
+the app unpacks the file into its data folder when the version changes. `pronunciation.ru` is the Russian-letter
+reading shown after the IPA (/həˈləʊ/ · хэло́у); it is shown only when its IPA is the one displayed. RivPlayer
+copies the same packed file with its `scripts/update-dictionary.sh`.

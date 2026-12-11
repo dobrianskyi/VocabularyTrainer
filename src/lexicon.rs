@@ -1,17 +1,10 @@
 use crate::library::normalize;
 use anyhow::Result;
-use std::{collections::HashMap, io::Read, ops::Range};
-
-pub fn unpack(bytes: &[u8]) -> Result<String> {
-    let mut text = String::new();
-    flate2::read::GzDecoder::new(bytes).read_to_string(&mut text)?;
-    Ok(text)
-}
+use std::{collections::HashMap, ops::Range};
 
 pub struct Sense {
     pub meaning: String,
     pub pos: String,
-    pub example: String,
     pub ipa: String,
 }
 
@@ -27,30 +20,30 @@ impl Lexicon {
         let mut parts = HashMap::<String, Vec<String>>::new();
         let mut forms = HashMap::new();
         let mut senses = HashMap::new();
-        for line in unpack(include_bytes!("../assets/senses.tsv.gz"))?.lines() {
+        for line in crate::dictionary::text("forms").lines() {
+            if let Some((form, lemma)) = line.split_once('\t') {
+                forms.insert(form.to_owned(), lemma.to_owned());
+            }
+        }
+        for line in crate::dictionary::text("senses").lines() {
             let mut fields = line.split('\t');
             if let (Some(w), Some(pos), Some(m)) = (fields.next(), fields.next(), fields.next()) {
-                if pos == "=" {
-                    forms.insert(w.into(), m.into());
-                } else {
-                    let tags = parts.entry(w.to_owned()).or_default();
-                    if !tags.iter().any(|tag| tag == pos) {
-                        tags.push(pos.to_owned());
-                    }
-                    let entries = senses.entry(w.to_owned()).or_insert_with(Vec::<Sense>::new);
-                    let meaning = normalize(m);
-                    entries.retain(|sense| sense.meaning != meaning);
-                    entries.push(Sense {
-                        meaning,
-                        pos: pos.into(),
-                        example: fields.next().unwrap_or_default().into(),
-                        ipa: fields.next().unwrap_or_default().into(),
-                    });
+                let tags = parts.entry(w.to_owned()).or_default();
+                if !tags.iter().any(|tag| tag == pos) {
+                    tags.push(pos.to_owned());
                 }
+                let entries = senses.entry(w.to_owned()).or_insert_with(Vec::<Sense>::new);
+                let meaning = normalize(m);
+                entries.retain(|sense| sense.meaning != meaning);
+                entries.push(Sense {
+                    meaning,
+                    pos: pos.into(),
+                    ipa: fields.next().unwrap_or_default().into(),
+                });
             }
         }
         // Authored additions are visible in every dictionary view, not only Discovery.
-        for line in include_str!("../assets/frequency-glosses.tsv").lines() {
+        for line in crate::dictionary::text("glosses").lines() {
             let f: Vec<_> = line.split('\t').collect();
             if f.len() < 3 {
                 continue;
@@ -67,7 +60,6 @@ impl Lexicon {
                 Sense {
                     meaning,
                     pos: f[1].into(),
-                    example: f.get(3).unwrap_or(&"").to_string(),
                     ipa: String::new(),
                 },
             );
@@ -81,10 +73,9 @@ impl Lexicon {
                 forms.entry(form).or_insert(base);
             }
         }
-        // Already lower-case, ё-folded and sorted by build-ru-lemmas.py; kept
-        // for the whole run, so the text is leaked instead of copied per entry.
-        let text: &'static str = Box::leak(unpack(include_bytes!("../assets/ru-lemmas.tsv.gz"))?.into_boxed_str());
-        let russian: Vec<_> = text.lines().filter_map(|s| s.split_once('\t')).collect();
+        // Already lower-case and ё-folded by build-ru-lemmas.py; the dictionary
+        // returns them sorted and keeps the text for the whole run.
+        let russian: Vec<_> = crate::dictionary::text("ru_lemmas").lines().filter_map(|s| s.split_once('\t')).collect();
         debug_assert!(russian.windows(2).all(|w| w[0] <= w[1]));
         Ok(Self {
             parts,

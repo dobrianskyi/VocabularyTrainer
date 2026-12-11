@@ -1,6 +1,6 @@
 use crate::library::{Library, normalize};
 use crate::study::{BANDS, band_badge, band_index, english_job, english_words};
-use eframe::egui::{self, Align, FontFamily, FontId, RichText, Ui};
+use eframe::egui::{self, Align, RichText, Ui};
 use std::{ops::Range, sync::Arc};
 
 struct Definition {
@@ -37,32 +37,21 @@ impl WordCard {
         let ipa = if spoken == head { dictionary_ipa } else { None }
             .or_else(|| lib.ipa.get(&spoken).map(String::as_str))
             .or(dictionary_ipa)
-            .and_then(|s| s.split(" · ").next())
-            .map(str::to_owned);
+            .map(|ipa| lib.reading(&spoken, ipa))
+            .map(|(ipa, russian)| match russian {
+                Some(russian) => format!("{ipa} · {russian}"),
+                None => ipa,
+            });
         let mut definitions: Vec<Definition> = senses
             .into_iter()
             .map(|sense| {
-                let mut examples: Vec<_> = lib
+                // Only authored bilingual pairs: dictionary senses carry no example.
+                let examples: Vec<_> = lib
                     .curated_for_part(head, &sense.meaning, Some(&sense.pos))
                     .into_iter().flatten()
                     .take(2)
                     .map(|(en, ru)| (en.to_owned(), Some(ru.to_owned())))
                     .collect();
-                if examples.len() < 2
-                    && !sense.example.is_empty()
-                    && lib
-                        .lexicon
-                        .matches_example_part(&sense.example, head, &sense.meaning)
-                    && !examples.iter().any(|(en, _)| en == &sense.example)
-                {
-                    examples.push((sense.example.clone(), lib.example_translation(head, sense)));
-                }
-                if examples.iter().all(|(_, ru)| ru.is_none())
-                    && let Ok(Some((en, ru))) = lib.hover_example(head, &sense.meaning, &sense.pos)
-                {
-                    examples.retain(|(old, _)| old != &en);
-                    examples.insert(0, (en, Some(ru)));
-                }
                 Definition {
                     part: sense.pos.clone(),
                     meaning: sense.meaning.clone(),
@@ -190,10 +179,11 @@ impl WordCard {
                 |ui| {
                     band_badge(ui, band, color);
                     if let Some(ipa) = &self.ipa {
-                        ui.label(
-                            RichText::new(ipa)
-                                .font(FontId::new(16., FontFamily::Name("IPA".into()))),
-                        );
+                        let (ipa, russian) = match ipa.split_once(" · ") {
+                            Some((ipa, russian)) => (ipa, Some(russian)),
+                            None => (ipa.as_str(), None),
+                        };
+                        crate::study::pronunciation(ui, ipa, russian, 16.);
                     }
                 },
             );
@@ -428,7 +418,9 @@ mod tests {
         let past = WordCard::lookup(&lib, text, 2..7);
         assert_eq!(past.head, "try");
         assert_eq!(past.definitions[0].part, "verb");
-        assert_eq!(past.ipa.as_deref(), lib.ipa["tried"].split(" · ").next());
+        // IPA with the Russian-letter reading of the same IPA.
+        assert_eq!(past.ipa.as_deref(), Some(lib.ipa["tried"].as_str()));
+        assert!(lib.ipa["tried"].contains(" · "));
         assert!(
             past.definitions[0]
                 .examples

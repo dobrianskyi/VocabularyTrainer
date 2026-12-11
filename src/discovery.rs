@@ -29,7 +29,7 @@ pub(crate) fn band_order(band: usize) -> &'static [(&'static str, u32)] {
     ORDER.get_or_init(|| {
         (0..BANDS)
             .map(|band| {
-                let mut words: Vec<_> = crate::coverage::FREQUENCY
+                let mut words: Vec<_> = crate::coverage::frequency()
                     .lines()
                     .enumerate()
                     .skip(band * 1000)
@@ -147,7 +147,7 @@ fn entry(lib: &Library, word: &str, rank: u32, knowledge: &WordKnowledge) -> Res
             ..Default::default()
         });
     }
-    let supplement = include_str!("../assets/frequency-glosses.tsv")
+    let supplement = crate::dictionary::text("glosses")
         .lines()
         .find_map(|line| {
             let mut c = line.split('\t');
@@ -163,7 +163,7 @@ fn entry(lib: &Library, word: &str, rank: u32, knowledge: &WordKnowledge) -> Res
     if let Some((pos, meaning)) = supplement {
         result.pos = pos.into();
         result.meaning = meaning.into();
-        if let Some(line) = include_str!("../assets/frequency-glosses.tsv")
+        if let Some(line) = crate::dictionary::text("glosses")
             .lines()
             .find(|l| l.split('\t').next() == Some(word))
         {
@@ -915,7 +915,7 @@ mod tests {
         for band in 0..11 {
             let candidate = next(&lib, false)?.unwrap();
             assert_eq!(study::band_index(candidate.rank), band);
-            for word in include_str!("../assets/english-frequency.txt")
+            for word in crate::coverage::frequency()
                 .lines()
                 .skip(1000 * band)
                 .take(1000)
@@ -944,7 +944,7 @@ mod coverage_tests {
         let knowledge = WordKnowledge::load(&lib.db)?;
         let mut bands = [0; 11];
         let mut no_definition = 0;
-        for (i, word) in crate::coverage::FREQUENCY.lines().enumerate() {
+        for (i, word) in crate::coverage::frequency().lines().enumerate() {
             let e = entry(&lib, word, (i + 1) as u32, &knowledge)?;
             assert_eq!(e.word, word);
             assert_eq!(e.rank, Some((i + 1) as u32));
@@ -977,7 +977,7 @@ mod coverage_tests {
         let (word, rank) = band_order(0)[0];
         assert_eq!((first.word.as_str(), first.rank), (word, Some(rank)));
         let tx = lib.db.unchecked_transaction()?;
-        for (i, word) in crate::coverage::FREQUENCY
+        for (i, word) in crate::coverage::frequency()
             .lines()
             .take(1000)
             .enumerate()
@@ -1046,7 +1046,7 @@ mod coverage_tests {
             let order = band_order(band);
             let mut sorted: Vec<_> = order.iter().map(|(_, r)| *r).collect();
             sorted.sort();
-            let expected: Vec<_> = crate::coverage::FREQUENCY
+            let expected: Vec<_> = crate::coverage::frequency()
                 .lines()
                 .enumerate()
                 .skip(band * 1000)

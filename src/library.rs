@@ -676,7 +676,7 @@ pub(crate) fn migrate_word_goal(db: &Connection) -> Result<()> {
 /// (curation, folded forms), every card and Discover answer is re-ranked
 /// once; history and schedules are untouched. Removed words keep no rank.
 fn rerank_if_list_changed(db: &Connection) -> Result<()> {
-    let list = crate::coverage::FREQUENCY;
+    let list = crate::coverage::frequency();
     let fingerprint = format!("{:016x}:{}", list.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3)), list.lines().count());
     db.execute_batch("CREATE TABLE IF NOT EXISTS frequency_list(id INTEGER PRIMARY KEY CHECK(id=1), fingerprint TEXT NOT NULL)")?;
     let stored: Option<String> = db.query_row("SELECT fingerprint FROM frequency_list WHERE id=1", [], |r| r.get(0)).optional()?;
@@ -713,11 +713,6 @@ pub struct Library {
     ranks: HashMap<String, usize>,
     pub ipa: HashMap<String, String>,
 }
-#[cfg(not(test))]
-static EXAMPLES_DB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/authored-examples.sqlite3"));
-/// Tests use a small fixed dictionary (tests/fixtures) while the real one is rewritten.
-#[cfg(test)]
-static EXAMPLES_DB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/test-examples.sqlite3"));
 #[cfg(not(target_os = "android"))]
 struct TranslationState {
     running: std::sync::atomic::AtomicBool,
@@ -803,6 +798,9 @@ pub(crate) fn normalize(s: &str) -> String {
 impl Library {
     pub fn open(root: &Path) -> Result<Self> {
         std::fs::create_dir_all(root)?;
+        // Unit tests open many temporary libraries and keep the dictionary in memory.
+        #[cfg(not(test))]
+        crate::dictionary::use_folder(root);
         let db = Connection::open(root.join("trainer.sqlite3"))?;
         db.busy_timeout(std::time::Duration::from_secs(3))?;
         let migration = db.unchecked_transaction()?;
@@ -850,14 +848,13 @@ impl Library {
             .map(PathBuf::from)
             .or_else(|| option_env!("VT_SYSTEM_ASSETS").map(PathBuf::from))
             .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets"));
-        let mut examples_db = Connection::open_in_memory()?;
-        examples_db.deserialize_bytes(rusqlite::MAIN_DB, EXAMPLES_DB)?;
-        let ranks = include_str!("../assets/english-frequency.txt")
+        let examples_db = crate::dictionary::open()?;
+        let ranks = crate::coverage::frequency()
             .lines()
             .enumerate()
             .map(|(i, w)| (w.into(), i + 1))
             .collect();
-        let s = crate::lexicon::unpack(include_bytes!("../assets/pronunciation.tsv.gz"))?;
+        let s = crate::dictionary::text("pronunciation");
         let lib = Self {
             #[cfg(not(target_os = "android"))]
             assets,
@@ -873,6 +870,18 @@ impl Library {
         };
         crate::discovery::complete_pending(&lib)?;
         Ok(lib)
+    }
+    /// IPA and, when the dictionary has it for exactly this IPA, a reading in
+    /// Russian letters (hello: /həˈləʊ/, хэло́у).
+    pub fn reading(&self, word: &str, ipa: &str) -> (String, Option<String>) {
+        let ipa = ipa.split(" · ").next().unwrap_or(ipa);
+        let russian = self
+            .ipa
+            .get(&normalize(word))
+            .and_then(|full| full.split_once(" · "))
+            .filter(|(known, ru)| *known == ipa && !ru.is_empty())
+            .map(|(_, ru)| ru.to_owned());
+        (ipa.to_owned(), russian)
     }
     pub fn displayed_rank(&self, word: &str) -> Option<u32> {
         let word = word.to_lowercase().replace('’', "'");
@@ -1109,47 +1118,16 @@ impl Library {
         }
         Ok(id)
     }
-    pub fn example_translation(&self, word: &str, sense: &crate::lexicon::Sense) -> Option<String> {
-        if sense.example.is_empty() {
-            return None;
-        }
-        include_str!("../assets/dictionary-translations.tsv")
-            .lines()
-            .filter_map(|line| line.split_once('\t'))
-            .find(|(en, _)| *en == sense.example)
-            .map(|(_, ru)| ru.to_owned())
-            .or_else(|| {
-                include_str!("../assets/frequency-glosses.tsv")
-                    .lines()
-                    .find_map(|line| {
-                        let f: Vec<_> = line.split('\t').collect();
-                        (f.len() >= 5 && f[3] == sense.example).then(|| f[4].to_owned())
-                    })
-            })
-            .or_else(|| {
-                self.db.query_row(
-                "SELECT ru FROM dictionary_entries WHERE word=? AND meaning=? AND en=? AND ru<>''",
-                params![word, sense.meaning, sense.example], |r| r.get(0)
-            ).optional().ok().flatten()
-            })
-    }
-    // Keep hover lookup bounded even for very common words in the subtitle corpus.
-    pub fn hover_example(&self, word: &str, meaning: &str, part: &str) -> Result<Option<(String, String)>> {
-        Ok(self.curated_for_part(word, meaning, Some(part))?.next())
-    }
 
     fn prepare_dictionary(&self, words: &[(String, String)]) -> Result<()> {
-        let reviewed: HashMap<_, _> = include_str!("../assets/dictionary-translations.tsv")
-            .lines()
-            .filter_map(|line| line.split_once('\t'))
-            .collect();
         let tx = self.db.unchecked_transaction()?;
         for (word, meaning) in words {
             let Some(sense) = self.lexicon.sense(word, meaning) else {
                 continue;
             };
-            tx.execute("INSERT OR IGNORE INTO dictionary_entries(word,meaning,pos,ipa,en,ru) VALUES(?,?,?,?,?,?)",
-                params![normalize(word),normalize(meaning),sense.pos,sense.ipa,sense.example,reviewed.get(sense.example.as_str()).copied().unwrap_or("")])?;
+            // Dictionary senses carry no example: examples are authored pairs.
+            tx.execute("INSERT OR IGNORE INTO dictionary_entries(word,meaning,pos,ipa,en,ru) VALUES(?,?,?,?,'','')",
+                params![normalize(word),normalize(meaning),sense.pos,sense.ipa])?;
         }
         tx.commit()?;
         let missing = self
@@ -2721,13 +2699,8 @@ mod tests {
             (card.en, card.ru, card.reviews, card.due),
             (before.en, before.ru, before.reviews, before.due)
         );
-        assert_eq!(
-            card.dictionary_example,
-            Some((
-                "he took the blame for it".into(),
-                "Он взял вину за это на себя.".into()
-            ))
-        );
+        // Dictionary senses carry no Tatoeba/WordNet example any more.
+        assert_eq!(card.dictionary_example, None);
         assert_eq!(card.pos, "noun");
         assert_eq!(card.pronunciation, "/bleɪm/");
         assert_eq!(
