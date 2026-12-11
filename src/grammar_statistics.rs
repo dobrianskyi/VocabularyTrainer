@@ -1,5 +1,5 @@
 //! Directional topic coverage, independent recall evidence and sentence-type breakdown.
-use super::{KINDS, original_prompt, prompt_key, sentence_kind, situations};
+use super::{CONSTRUCTIONS, KINDS, bank, original_prompt, prompt_key, sentence_kind, situations, topic_order};
 use crate::{
     design,
     library::{Memory, Rating, load_weights, rating_label, scheduler, study_day},
@@ -48,6 +48,8 @@ pub struct Statistics {
     pub(super) topics: BTreeMap<&'static str, TopicStats>,
     pub(super) rated_today: i64,
     pub(super) hints_today: i64,
+    /// Base set (three key examples per topic): (seen, total).
+    base: (usize, usize),
     pub(super) focus: Option<String>,
     reverse: bool,
 }
@@ -161,6 +163,14 @@ impl Statistics {
                 counts.learning += 1;
             }
         }
+        for item in bank(true) {
+            let attempts: i64 = stmt
+                .query_row([prompt_key(item.id, reverse)], |r| r.get(0))
+                .optional()?
+                .unwrap_or(0);
+            stats.base.0 += usize::from(attempts > 0);
+            stats.base.1 += 1;
+        }
         let prefix = if reverse { "en-ru::%" } else { "%" };
         stats.focus=db.query_row("SELECT tense FROM grammar_skill WHERE difficulty>0.35 AND tense LIKE ? AND (?=1 OR tense NOT LIKE 'en-ru::%') ORDER BY difficulty DESC,tense LIMIT 1",rusqlite::params![prefix,reverse],|r|r.get::<_,String>(0)).optional()?.map(|k|original_prompt(&k).0.to_owned());
         Ok(stats)
@@ -176,6 +186,7 @@ impl Statistics {
             "tense-summary",
             &[
                 ("Rated today", self.rated_today.to_string()),
+                ("Base set seen", format!("{} / {}", self.base.0, self.base.1)),
                 (
                     "Needs practice",
                     self.focus.clone().unwrap_or_else(|| "—".into()),
@@ -187,51 +198,70 @@ impl Statistics {
         egui::ScrollArea::vertical()
             .id_salt("tense-statistics")
             .show(ui, |ui| {
-                for (topic, stats) in &self.topics {
-                    let mut all = Counts::default();
-                    for c in &stats.types {
-                        all.merge(c);
+                // Tenses first, then the constructions, in the order of the topic list.
+                for (group, constructions) in [("Tenses", false), ("Constructions", true)] {
+                    let topics: Vec<_> = topic_order()
+                        .into_iter()
+                        .filter(|t| CONSTRUCTIONS.contains(t) == constructions)
+                        .filter_map(|t| Some((t, self.topics.get(t)?)))
+                        .collect();
+                    let mut total = Counts::default();
+                    for (_, stats) in &topics {
+                        for c in &stats.types {
+                            total.merge(c);
+                        }
                     }
-                    egui::CollapsingHeader::new(format!(
-                        "{topic} · {} / {} seen · {} confirmed · {} due",
-                        all.seen, all.total, all.confirmed, all.due
-                    ))
-                    .show(ui, |ui| {
-                        design::stats_table(
-                            ui,
-                            &format!("topic-{topic}"),
-                            &[
-                                ("Rated attempts", stats.attempts.to_string()),
-                                (
-                                    "Still learning / needs consolidation",
-                                    all.learning.to_string(),
-                                ),
-                                ("Not introduced", (all.total - all.seen).to_string()),
-                            ],
-                        );
-                        egui::Grid::new(("tense-types", topic))
-                            .striped(true)
-                            .show(ui, |ui| {
-                                for h in
-                                    ["Type", "Seen / total", "Confirmed", "Due", "Again / rated"]
-                                {
-                                    ui.strong(h);
-                                }
-                                ui.end_row();
-                                for (label, c) in KINDS.iter().zip(&stats.types) {
-                                    ui.label(*label);
-                                    ui.label(format!("{} / {}", c.seen, c.total));
-                                    ui.label(c.confirmed.to_string());
-                                    ui.label(c.due.to_string());
-                                    ui.label(format!(
-                                        "{} / {}",
-                                        c.ratings[0],
-                                        c.ratings.iter().sum::<i64>()
-                                    ));
+                    ui.add_space(8.);
+                    ui.strong(format!(
+                        "{group} · {} / {} seen · {} confirmed",
+                        total.seen, total.total, total.confirmed
+                    ));
+                    for (topic, stats) in topics {
+                        let mut all = Counts::default();
+                        for c in &stats.types {
+                            all.merge(c);
+                        }
+                        egui::CollapsingHeader::new(format!(
+                            "{topic} · {} / {} seen · {} confirmed · {} due",
+                            all.seen, all.total, all.confirmed, all.due
+                        ))
+                        .show(ui, |ui| {
+                            design::stats_table(
+                                ui,
+                                &format!("topic-{topic}"),
+                                &[
+                                    ("Rated attempts", stats.attempts.to_string()),
+                                    (
+                                        "Still learning / needs consolidation",
+                                        all.learning.to_string(),
+                                    ),
+                                    ("Not introduced", (all.total - all.seen).to_string()),
+                                ],
+                            );
+                            egui::Grid::new(("tense-types", topic))
+                                .striped(true)
+                                .show(ui, |ui| {
+                                    for h in
+                                        ["Type", "Seen / total", "Confirmed", "Due", "Again / rated"]
+                                    {
+                                        ui.strong(h);
+                                    }
                                     ui.end_row();
-                                }
-                            });
-                    });
+                                    for (label, c) in KINDS.iter().zip(&stats.types) {
+                                        ui.label(*label);
+                                        ui.label(format!("{} / {}", c.seen, c.total));
+                                        ui.label(c.confirmed.to_string());
+                                        ui.label(c.due.to_string());
+                                        ui.label(format!(
+                                            "{} / {}",
+                                            c.ratings[0],
+                                            c.ratings.iter().sum::<i64>()
+                                        ));
+                                        ui.end_row();
+                                    }
+                                });
+                        });
+                    }
                 }
             });
     }

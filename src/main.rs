@@ -562,7 +562,7 @@ impl App {
                     );
                 }
                 action = self.menu_popup(ui, &trigger);
-                if !compact && self.page == Page::Grammar && ui.button("Tense stats").clicked() {
+                if !compact && self.page == Page::Grammar && ui.button("Grammar stats").clicked() {
                     self.page = Page::TenseStats;
                 }
             });
@@ -741,7 +741,7 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.;
                 ui.selectable_value(&mut self.page, Page::Stats, "Vocabulary");
-                ui.selectable_value(&mut self.page, Page::TenseStats, "Tenses");
+                ui.selectable_value(&mut self.page, Page::TenseStats, "Grammar");
                 ui.selectable_value(&mut self.page, Page::DiscoveryStats, "Word coverage");
                 if self.page == Page::TenseStats {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

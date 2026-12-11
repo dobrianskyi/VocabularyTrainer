@@ -137,6 +137,21 @@ const CONSTRUCTIONS: [&str; 8] = [
     "There is / there are",
     "It is / it takes",
 ];
+/// Contrast pairs: drills of both topics mixed, so the choice between them is
+/// what is trained. The last four set a construction against the plain tense
+/// one would say instead (I used to smoke ↔ I smoked).
+const PAIRS: [&str; 10] = [
+    "Present perfect ↔ Past simple",
+    "Present simple ↔ Present continuous",
+    "Past simple ↔ Past continuous",
+    "Past perfect ↔ Past simple",
+    "Future with will ↔ Be going to",
+    "Present perfect ↔ Present perfect continuous",
+    "Used to ↔ Past simple",
+    "Passive ↔ Past simple",
+    "Have something done ↔ Past simple",
+    "There is / there are ↔ Present simple",
+];
 const ALL_TENSES: &str = "All tenses";
 const ALL_CONSTRUCTIONS: &str = "All constructions";
 
@@ -622,14 +637,7 @@ impl Drill {
                     ui.selectable_value(&mut self.focus, topic.to_string(), *topic);
                 }
                 ui.separator();
-                for pair in [
-                    "Present perfect ↔ Past simple",
-                    "Present simple ↔ Present continuous",
-                    "Past simple ↔ Past continuous",
-                    "Past perfect ↔ Past simple",
-                    "Future with will ↔ Be going to",
-                    "Present perfect ↔ Present perfect continuous",
-                ] {
+                for pair in PAIRS {
                     ui.selectable_value(&mut self.focus, pair.into(), pair);
                 }
             });
@@ -980,6 +988,9 @@ mod tests {
         assert_eq!(constructions, CONSTRUCTIONS.into_iter().collect());
         assert_eq!(tenses.len(), 15);
         assert!(tenses.is_disjoint(&constructions));
+        for pair in PAIRS {
+            assert_eq!(pick(pair).len(), 2, "{pair}");
+        }
     }
     #[test]
     fn base_set_has_one_of_each_kind_per_tense_and_leaves_tense_score_alone() -> Result<()> {

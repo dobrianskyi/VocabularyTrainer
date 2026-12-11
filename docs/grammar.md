@@ -74,7 +74,9 @@ Beside the tenses there are frequent patterns with no direct Russian equivalent.
 after the tenses (in `grammar-usage.tsv` order) and selectable together as **All constructions** (the tenses as
 **All tenses**). The format and rules are the same; the reason compares with the nearest other way to say it, or says
 that the other form is not English (`А если сказать I enjoy to cook — так не говорят: …`). Negatives contain not,
-n’t or never (not “no”), so they are counted as negatives.
+n’t or never (not “no”), so they are counted as negatives. Four contrast pairs set a construction against the plain
+tense said instead: Used to ↔ Past simple, Passive ↔ Past simple, Have something done ↔ Past simple, There is /
+there are ↔ Present simple. Grammar stats show the tenses and the constructions as two groups, and the base set.
 
 | Topic | tag | Topic | tag |
 |---|---|---|---|
