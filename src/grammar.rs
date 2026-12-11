@@ -125,6 +125,29 @@ fn sentence_kind(item: Situation) -> usize {
     }
 }
 const KINDS: [&str; 3] = ["Statements", "Negatives", "Questions"];
+/// Topics beside the tenses: frequent patterns that Russian has no direct
+/// equivalent for. Listed after the tenses, in grammar-usage.tsv order.
+const CONSTRUCTIONS: [&str; 8] = [
+    "Passive",
+    "Gerund or infinitive",
+    "Modal verbs",
+    "Conditionals",
+    "Used to",
+    "Have something done",
+    "There is / there are",
+    "It is / it takes",
+];
+const ALL_TENSES: &str = "All tenses";
+const ALL_CONSTRUCTIONS: &str = "All constructions";
+
+/// Topics in the order of grammar-usage.tsv: tenses from simple to complex,
+/// then the constructions.
+fn topic_order() -> Vec<&'static str> {
+    include_str!("../assets/grammar-usage.tsv")
+        .lines()
+        .filter_map(|line| line.split('\t').next())
+        .collect()
+}
 
 #[derive(Default)]
 pub struct Drill {
@@ -152,7 +175,13 @@ pub struct Drill {
 
 impl Drill {
     fn matches(&self, item: Situation) -> bool {
-        (self.focus.is_empty() || self.focus.split(" ↔ ").any(|t| t == item.tense))
+        let construction = CONSTRUCTIONS.contains(&item.tense);
+        (match self.focus.as_str() {
+            "" => true,
+            ALL_TENSES => !construction,
+            ALL_CONSTRUCTIONS => construction,
+            focus => focus.split(" ↔ ").any(|t| t == item.tense),
+        })
             && (self.kind == 0 || sentence_kind(item) + 1 == self.kind)
     }
     fn start(&mut self, db: &Connection, now: i64) -> Result<()> {
@@ -562,13 +591,14 @@ impl Drill {
         if self.core != previous.2 {
             self.kind = usize::from(self.core);
         }
-        let mut topics: Vec<_> = situations()
-            .map(|s| s.tense)
-            .collect::<HashSet<_>>()
+        let present: HashSet<_> = situations().map(|s| s.tense).collect();
+        let topics: Vec<_> = topic_order()
             .into_iter()
+            .filter(|topic| present.contains(topic))
             .collect();
-        topics.sort();
         egui::ComboBox::from_id_salt("grammar-focus")
+            // 23 topics and 6 pairs: show most of the list without scrolling.
+            .height(ui.ctx().content_rect().height() * 0.7)
             .selected_text(if self.focus.is_empty() {
                 "Mixed practice"
             } else {
@@ -580,9 +610,18 @@ impl Drill {
                     String::new(),
                     "Mixed practice · due reviews first",
                 );
-                for topic in topics {
-                    ui.selectable_value(&mut self.focus, topic.to_owned(), topic);
+                ui.selectable_value(&mut self.focus, ALL_TENSES.into(), ALL_TENSES);
+                ui.selectable_value(&mut self.focus, ALL_CONSTRUCTIONS.into(), ALL_CONSTRUCTIONS);
+                ui.separator();
+                for topic in topics.iter().filter(|t| !CONSTRUCTIONS.contains(t)) {
+                    ui.selectable_value(&mut self.focus, topic.to_string(), *topic);
                 }
+                ui.separator();
+                ui.weak("Constructions");
+                for topic in topics.iter().filter(|t| CONSTRUCTIONS.contains(t)) {
+                    ui.selectable_value(&mut self.focus, topic.to_string(), *topic);
+                }
+                ui.separator();
                 for pair in [
                     "Present perfect ↔ Past simple",
                     "Present simple ↔ Present continuous",
@@ -926,6 +965,21 @@ mod tests {
                 .collect();
             assert!(pairs.len() >= 2, "Missing examples for {topic}");
         }
+    }
+    #[test]
+    fn constructions_follow_the_tenses_and_have_their_own_mixed_choice() {
+        let order = topic_order();
+        let first = order.iter().position(|t| CONSTRUCTIONS.contains(t)).unwrap();
+        assert!(order[first..].iter().all(|t| CONSTRUCTIONS.contains(t)));
+        assert!(CONSTRUCTIONS.iter().all(|c| order.contains(c)));
+        let pick = |focus: &str| {
+            let drill = Drill { focus: focus.into(), ..Default::default() };
+            situations().filter(|s| drill.matches(*s)).map(|s| s.tense).collect::<HashSet<_>>()
+        };
+        let (tenses, constructions) = (pick(ALL_TENSES), pick(ALL_CONSTRUCTIONS));
+        assert_eq!(constructions, CONSTRUCTIONS.into_iter().collect());
+        assert_eq!(tenses.len(), 15);
+        assert!(tenses.is_disjoint(&constructions));
     }
     #[test]
     fn base_set_has_one_of_each_kind_per_tense_and_leaves_tense_score_alone() -> Result<()> {

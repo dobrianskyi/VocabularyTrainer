@@ -26,10 +26,17 @@ TAGS = {
     'Future with will': 'will', 'Be going to': 'goingto', 'Future arrangement': 'arr',
     'Timetable': 'tt', 'Future continuous': 'futc', 'Future perfect': 'futperf',
     'Future perfect continuous': 'futperfc',
+    # Constructions used beside the tenses.
+    'Passive': 'passive', 'Gerund or infinitive': 'gerinf', 'Modal verbs': 'modal',
+    'Conditionals': 'cond', 'Used to': 'usedto', 'Have something done': 'causative',
+    'There is / there are': 'thereis', 'It is / it takes': 'itis',
 }
 FAMILIES = set('''eat cook sleep work read write call walk run swim drive bus train rain snow shop buy pay
 clean wash watch play study learn wait open close lose find meet leave arrive visit help start finish drink
-sing live move fix break send rest travel rent sell paint build grow core'''.split())
+sing live move fix break send rest travel rent sell paint build grow core
+make cut steal speak smoke tell ask see forget remember try stop like want enjoy need use know
+bring take give win hair car phone house letter door window doctor
+cat milk bank room weather far late cold hot food money'''.split())
 NAMES = {'Tom', 'Anna', 'I'}
 MAX_WORDS, HARD_RANK, SOFT_RANK = 8, 3000, 1000
 

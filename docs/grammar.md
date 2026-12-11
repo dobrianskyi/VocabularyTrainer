@@ -51,7 +51,9 @@ id	tense	situation (ru)	sentence (ru)	answer (en)	form	reason (ru)
 
 eat, cook, sleep, work, read, write, call, walk, run, swim, drive, bus, train, rain, snow, shop, buy, pay,
 clean, wash, watch, play, study, learn, wait, open, close, lose, find, meet, leave, arrive, visit, help, start,
-finish, drink, sing, live, move, fix, break, send, rest, travel, rent, sell, paint, build, grow.
+finish, drink, sing, live, move, fix, break, send, rest, travel, rent, sell, paint, build, grow; for the
+constructions also everyday things such as hair, car, phone, door, doctor, milk, money (the full list is FAMILIES in
+`scripts/check-grammar.py`).
 
 ## Tense tags
 
@@ -65,6 +67,21 @@ finish, drink, sing, live, move, fix, break, send, rest, travel, rent, sell, pai
 | Past perfect | `pastperf` | Future perfect | `futperf` |
 | Present perfect continuous | `presperfc` | Future perfect continuous | `futperfc` |
 | Past perfect continuous | `pastperfc` | | |
+
+## Constructions
+
+Beside the tenses there are frequent patterns with no direct Russian equivalent. They are topics of their own, listed
+after the tenses (in `grammar-usage.tsv` order) and selectable together as **All constructions** (the tenses as
+**All tenses**). The format and rules are the same; the reason compares with the nearest other way to say it, or says
+that the other form is not English (`А если сказать I enjoy to cook — так не говорят: …`). Negatives contain not,
+n’t or never (not “no”), so they are counted as negatives.
+
+| Topic | tag | Topic | tag |
+|---|---|---|---|
+| Passive | `passive` | Used to | `usedto` |
+| Gerund or infinitive | `gerinf` | Have something done | `causative` |
+| Modal verbs | `modal` | There is / there are | `thereis` |
+| Conditionals | `cond` | It is / it takes | `itis` |
 
 ## Checking
 
