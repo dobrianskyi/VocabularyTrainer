@@ -6,7 +6,7 @@ use crate::{
 use anyhow::Result;
 use chrono::Utc;
 use eframe::egui::{self, Ui};
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use std::collections::HashSet;
 
 
@@ -297,6 +297,47 @@ pub(crate) fn record(lib: &Library, e: &Entry, reverse: bool, learn: bool) -> Re
     Ok(())
 }
 
+/// Change an earlier answer from the Back button. "Learn" resumes a paused
+/// card of the word or creates one; "I know it" pauses the word's cards that
+/// were never reviewed (paused cards keep their history and sync).
+pub(crate) fn revise(lib: &Library, e: &Entry, reverse: bool, learn: bool) -> Result<()> {
+    lib.db.execute(
+        "UPDATE discovery_answers SET learn=? WHERE word=? AND reverse=?",
+        params![learn, e.word, reverse],
+    )?;
+    if learn {
+        let resumed = lib
+            .db
+            .execute("UPDATE cards SET priority=0 WHERE word=? AND priority<0", [&e.word])?;
+        if resumed == 0 {
+            record(lib, e, reverse, true)?;
+        }
+    } else {
+        lib.db.execute(
+            "UPDATE cards SET priority=-1 WHERE word=? AND reviews=0 AND priority>=0",
+            [&e.word],
+        )?;
+    }
+    Ok(())
+}
+
+/// The `back`-th most recent answer in this direction (1 = the last one).
+fn answered(lib: &Library, reverse: bool, back: usize) -> Result<Option<(Entry, bool)>> {
+    let row: Option<(String, u32, bool)> = lib
+        .db
+        .query_row(
+            "SELECT word,rank,learn FROM discovery_answers WHERE reverse=?
+             ORDER BY checked_at DESC,rowid DESC LIMIT 1 OFFSET ?",
+            params![reverse, back as i64 - 1],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((word, rank, learn)) = row else {
+        return Ok(None);
+    };
+    Ok(Some((entry(lib, &word, rank, &WordKnowledge::load(&lib.db)?)?, learn)))
+}
+
 /// A quick test of earlier "I know it" answers; it creates no study card
 /// unless a word is not remembered.
 struct SpotCheck {
@@ -318,6 +359,9 @@ pub struct Discovery {
     progress: Vec<BandProgress>,
     check: Option<SpotCheck>,
     known_answers: usize,
+    /// 0 shows the next new word; k > 0 the k-th most recent answer, to fix it.
+    back: usize,
+    past: Option<(Entry, bool)>,
 }
 impl Discovery {
     pub fn refresh(&mut self, lib: &Library, direction: bool) -> Result<()> {
@@ -334,6 +378,8 @@ impl Discovery {
         )? as usize;
         if self.reverse != direction {
             self.check = None;
+            self.back = 0;
+            self.past = None;
         }
         let identity = |e: &Entry| (e.word.clone(), e.meaning.clone(), e.pos.clone());
         if self.reverse != direction
@@ -517,6 +563,37 @@ impl Discovery {
             return Ok(false);
         }
         ui.add_space(4.);
+        // Back and forward through earlier answers, to fix a wrong mark.
+        let mut step = 0i8;
+        ui.horizontal(|ui| {
+            if design::arrow_button(ui, -1, "Previous word: change its answer", true).clicked() {
+                step = -1;
+            }
+            if design::arrow_button(ui, 1, "Next word", self.back > 0).clicked() {
+                step = 1;
+            }
+            if let Some((_, learn)) = &self.past {
+                ui.label(format!(
+                    "Earlier answer {} · you chose “{}”",
+                    self.back,
+                    if *learn { "Learn this word" } else { "I know it" }
+                ));
+            }
+        });
+        if step != 0 {
+            let back = if step < 0 { self.back + 1 } else { self.back - 1 };
+            if back == 0 {
+                self.back = 0;
+                self.past = None;
+            } else if let Some(past) = answered(lib, self.reverse, back)? {
+                self.back = back;
+                self.past = Some(past);
+            }
+            self.revealed = false;
+        }
+        if let Some((e, learn)) = self.past.clone() {
+            return self.show_past(ui, lib, &e, learn);
+        }
         let Some(e) = &self.current else {
             ui.heading("All words assessed in this direction".to_string());
             ui.label("Continue in Study to practise your saved words.");
@@ -591,6 +668,42 @@ impl Discovery {
             ui.ctx().request_repaint();
         }
         Ok(false)
+    }
+}
+
+impl Discovery {
+    /// An earlier answer: the card is open, the chosen button is highlighted,
+    /// and either button changes the answer and moves on to the newer word.
+    fn show_past(&mut self, ui: &mut Ui, lib: &Library, e: &Entry, learn: bool) -> Result<bool> {
+        let height = (ui.available_height() - 70.).max(48.);
+        egui::ScrollArea::vertical()
+            .id_salt(("discover-past", &e.word, self.reverse))
+            .auto_shrink([false, false])
+            .max_height(height)
+            .show(ui, |ui| {
+                study::card(ui, lib, e, true, false, self.reverse, None);
+            });
+        ui.separator();
+        let mut decision = None;
+        ui.columns(2, |cols| {
+            let w = cols[0].available_width();
+            let button = |text, chosen| if chosen { design::primary(text) } else { egui::Button::new(text) };
+            if cols[0].add_sized([w, 52.], button("Learn this word", learn)).clicked() {
+                decision = Some(true);
+            }
+            if cols[1].add_sized([w, 52.], button("I know it", !learn)).clicked() {
+                decision = Some(false);
+            }
+        });
+        let Some(new) = decision else {
+            return Ok(false);
+        };
+        if new != learn {
+            revise(lib, e, self.reverse, new)?;
+        }
+        self.back -= 1;
+        self.past = if self.back == 0 { None } else { answered(lib, self.reverse, self.back)? };
+        Ok(true)
     }
 }
 
@@ -843,10 +956,10 @@ mod coverage_tests {
             bands[i / 1000] += 1;
         }
         assert_eq!(&bands[..10], &[1000; 10]);
-        assert_eq!(bands[10], 243);
-        eprintln!("Full frequency prompts: 10243; missing offline definitions: {no_definition}");
+        assert_eq!(bands[10], 99);
+        eprintln!("Full frequency prompts: 10099; missing offline definitions: {no_definition}");
         // Some words have no offline translation and remain explicitly pending.
-        assert!(no_definition < 10243);
+        assert!(no_definition < 10099);
         // Previously omitted function words now have correct dedicated prompts.
         let the = entry(&lib, "the", 3, &knowledge)?;
         assert_eq!(the.pos, "article");
@@ -1017,6 +1130,39 @@ mod coverage_tests {
         record_check(&lib, &time, false, true)?;
         let checks: i64 = lib.db.query_row("SELECT count(*) FROM known_checks", [], |r| r.get(0))?;
         assert_eq!(checks, 2);
+        drop(lib);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn back_reaches_earlier_answers_and_a_changed_answer_pauses_or_creates_the_card() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("vt-discover-back-{}", std::process::id()));
+        let lib = Library::open(&root)?;
+        let knowledge = WordKnowledge::load(&lib.db)?;
+        let want = entry(&lib, "want", 41, &knowledge)?;
+        record(&lib, &want, false, true)?;
+        lib.db.execute("UPDATE discovery_answers SET checked_at=1", [])?;
+        let time = entry(&lib, "time", 62, &knowledge)?;
+        record(&lib, &time, false, false)?;
+        let (last, learn) = answered(&lib, false, 1)?.unwrap();
+        assert_eq!((last.word.as_str(), learn), ("time", false));
+        let (first, learn) = answered(&lib, false, 2)?.unwrap();
+        assert_eq!((first.word.as_str(), learn), ("want", true));
+        assert!(answered(&lib, false, 3)?.is_none());
+        // "want" was marked by mistake: the card is paused, not deleted.
+        revise(&lib, &first, false, false)?;
+        let paused = |word: &str| -> Result<bool> {
+            Ok(lib.db.query_row("SELECT priority<0 FROM cards WHERE word=?", [word], |r| r.get(0))?)
+        };
+        assert!(paused("want")?);
+        // Learning it after all resumes the same card; "time" gets a new one.
+        revise(&lib, &first, false, true)?;
+        assert!(!paused("want")?);
+        revise(&lib, &last, false, true)?;
+        assert!(!paused("time")?);
+        let learn: i64 = lib.db.query_row("SELECT sum(learn) FROM discovery_answers", [], |r| r.get(0))?;
+        assert_eq!(learn, 2);
         drop(lib);
         std::fs::remove_dir_all(root)?;
         Ok(())

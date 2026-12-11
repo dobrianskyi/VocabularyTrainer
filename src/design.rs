@@ -51,6 +51,28 @@ pub fn stats_table(ui: &mut Ui, id: &str, rows: &[(&str, String)]) {
                 });
         });
 }
+/// A small button with a painted arrow (the interface font has no arrow
+/// glyphs). `direction` is -1 for back, 1 for forward.
+pub fn arrow_button(ui: &mut Ui, direction: i8, tooltip: &str, enabled: bool) -> egui::Response {
+    let response = ui
+        .add_enabled(enabled, egui::Button::new("").min_size(egui::vec2(36., 30.)))
+        .on_hover_text(tooltip);
+    let center = response.rect.center();
+    let dx = direction as f32;
+    let stroke = egui::Stroke::new(1.8, ui.style().interact(&response).fg_stroke.color);
+    ui.painter()
+        .line_segment([center - egui::vec2(7., 0.), center + egui::vec2(7., 0.)], stroke);
+    ui.painter().line(
+        vec![
+            center + egui::vec2(dx * 2., -5.),
+            center + egui::vec2(dx * 7., 0.),
+            center + egui::vec2(dx * 2., 5.),
+        ],
+        stroke,
+    );
+    response
+}
+
 pub fn primary(text: &str) -> egui::Button<'_> {
     egui::Button::new(
         RichText::new(text)

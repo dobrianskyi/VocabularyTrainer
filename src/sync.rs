@@ -589,7 +589,17 @@ fn merge_rows(
             let lv = field(l, c);
             let rv = field(r, c);
             let merged = match (t.name, c.as_str()) {
-                ("discovery_answers", "learn") => number(lv)?.max(number(rv)?).into(),
+                // A one-sided change wins, so a corrected answer ("I know it"
+                // after "Learn") syncs; answers given on both devices keep learn.
+                ("discovery_answers", "learn") => {
+                    let (a, z) = (number(lv)?, number(rv)?);
+                    match before.and_then(Value::as_i64) {
+                        Some(old) if old == z => a,
+                        Some(old) if old == a => z,
+                        _ => a.max(z),
+                    }
+                    .into()
+                }
                 ("discovery_answers", "checked_at") => number(lv)?.min(number(rv)?).into(),
                 ("study_views", "total")
                 | ("reverse_study", "views")

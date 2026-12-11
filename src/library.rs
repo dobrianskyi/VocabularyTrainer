@@ -1857,6 +1857,34 @@ impl Library {
         cards.clear();
         Ok(out)
     }
+    /// The star in a word card: add the sense to study, or take it out again.
+    /// Taking out pauses the card (priority -1) so review history stays and
+    /// the change syncs; starring a paused card resumes it. Returns whether
+    /// the sense is now in study.
+    pub fn toggle_study(&self, word: &str, meaning: &str) -> Result<bool> {
+        let card: Option<(String, i8)> = self
+            .db
+            .query_row(
+                "SELECT id,priority FROM cards WHERE word=? AND meaning=?",
+                params![normalize(word), normalize(meaning)],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        match card {
+            Some((id, priority)) if priority >= 0 => {
+                self.set_priority(&id, -1)?;
+                Ok(false)
+            }
+            Some((id, _)) => {
+                self.set_priority(&id, 0)?;
+                Ok(true)
+            }
+            None => {
+                self.add_dictionary_word(word, meaning)?;
+                Ok(true)
+            }
+        }
+    }
     pub fn set_priority(&self, id: &str, priority: i8) -> Result<()> {
         self.db.execute("UPDATE cards SET priority=? WHERE id=?", params![priority, id])?;
         Ok(())
@@ -2249,6 +2277,24 @@ mod tests {
                 .iter()
                 .any(|(en, _, _, _)| en == "Tom is a bad cook.")
         );
+        drop(lib);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+    #[test]
+    fn star_adds_a_sense_then_pauses_and_resumes_the_same_card() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("vt-star-{}", std::process::id()));
+        let lib = Library::open(&root)?;
+        let meaning = lib.lexicon.lookup("avoid")[0].1.clone();
+        assert!(lib.toggle_study("avoid", &meaning)?);
+        let state = || -> Result<(i64, i64)> {
+            Ok(lib.db.query_row("SELECT count(*),min(priority) FROM cards", [], |r| Ok((r.get(0)?, r.get(1)?)))?)
+        };
+        assert_eq!(state()?, (1, 0));
+        assert!(!lib.toggle_study("avoid", &meaning)?);
+        assert_eq!(state()?, (1, -1));
+        assert!(lib.toggle_study("avoid", &meaning)?);
+        assert_eq!(state()?, (1, 0));
         drop(lib);
         std::fs::remove_dir_all(root)?;
         Ok(())

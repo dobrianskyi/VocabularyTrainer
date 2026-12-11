@@ -55,7 +55,8 @@ fold_even_with_noun = {'working', 'running', 'going', 'doing', 'getting', 'playi
 standalone = {'born', 'boring', 'interesting', 'tired', 'excited', 'married', 'worried', 'surprised', 'pleased', 'afraid', 'used', 'learned'}
 artifacts.update({'don', 'didn', 'doesn', 'isn', 'wasn', 'weren', 'won', 'wouldn', 'couldn', 'shouldn', 'haven', 'hasn', 'hadn', 'aren', 'mustn'})
 # Learner-list curation (2026-12-09). DROP: tokenisation fragments, sound
-# interjections, profanity and slurs. FOLD: forms whose only meaning is that of
+# interjections, profanity and slurs; personal names, places and brands
+# (2026-12-11), which have no learner examples. FOLD: forms whose only meaning is that of
 # a list headword (plurals, verb forms, plain gerunds); their counts go to it.
 DROP = set("""
 em ha o ya eh y la er yo m e ho ed re n f el j st x ye li u k mi en lo si ew yu ty th yi ou ol
@@ -65,6 +66,15 @@ phew bah attaboy yikes haha ahoy eureka salaam shalom cheerio lol whoa
 fuck fucking fucker motherfucker bitch ass bastard piss crap goddamn asshole bullshit dick whore
 pussy slut dammit cunt douche douchebag twat wanker shite shithead cocksucker
 nigger retard gypsy negro faggot fag homo poof midget jap chink chinaman eskimo
+john jesus joe tom ben henry nick bob jimmy lee martin san alan rick leo ken
+josh hank karen jones joey carol stan sally charlotte mason holly oscar miller ian cooper batman
+cole maya julian lincoln caesar ford superman bonnie dana khan chan dale perry melissa turner mick
+veronica wang finn kay manhattan daphne palmer willy belle mercedes napoleon google apollo holland mack xiao
+chandler jun twitter abigail beck freeman yuri merlin fritz shiva oppa goa ethel butch yale ferrari
+timothy manchester amazon tong vatican wright mara che taliban sawyer hyung madeleine columbus alabama skinner fleming
+cartwright chinatown bentley thatcher klingon wen dixie nashville tung sabine angelica tesla mari sora picard bigfoot
+lassie pascal chevy houdini reuben smurf dorian gaga yao ness weber heller fink alba cisco skype
+underwood medusa sami medina shanti hui shea sha porsche playboy nbc ipod iphone thunderbird terminator jedi
 """.split())
 FOLD = dict(pair.split('>') for pair in """
 days>day minutes>minute words>word heads>head balls>ball points>point hearts>heart brains>brain

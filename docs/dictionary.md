@@ -1,9 +1,10 @@
 # Example dictionary
 
 `assets/authored-frequency-examples.tsv` holds the bilingual sentences shown on word cards: 30,847 pairs
-for 9,870 of the 10,243 entries of `assets/english-frequency.txt`. Function words are explained in
-`assets/frequency-glosses.tsv` instead. About 330 entries are intentionally left without examples:
-personal names, brands, place names, profanity and slurs, explicit sexual vocabulary, archaisms
+for 9,870 of the 10,099 entries of `assets/english-frequency.txt`. Function words are explained in
+`assets/frequency-glosses.tsv` instead. Personal names, places and brands (John, Google…) were removed from
+the list itself (DROP in `scripts/build-frequency.py`). About 230 entries are intentionally left without examples:
+profanity and slurs, explicit sexual vocabulary, archaisms
 (thee, thy, ere…), sounds and subtitle fragments, and words used almost only inside one idiom.
 
 ## Format

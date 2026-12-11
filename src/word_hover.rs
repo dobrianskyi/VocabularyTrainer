@@ -106,7 +106,7 @@ impl WordCard {
     }
 
     // With actions, every meaning gets a star that adds that sense to
-    // study, and example sentences stay clickable for drilling deeper.
+    // study or, pressed again, takes it out, and example sentences stay clickable for drilling deeper.
     // The hover preview passes false and stays a read-only glance.
     fn show(
         &self,
@@ -154,14 +154,14 @@ impl WordCard {
                     egui::Stroke::new(1.8, gold),
                 ));
             }
-            response.on_hover_text("Add to study")
+            response.on_hover_text(if saved { "Remove from study" } else { "Add to study" })
         };
         let mut star = |ui: &mut Ui, word: &str, meaning: &str| {
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 let saved: bool = lib
                     .db
                     .query_row(
-                        "SELECT EXISTS(SELECT 1 FROM cards WHERE word=? AND meaning=?)",
+                        "SELECT EXISTS(SELECT 1 FROM cards WHERE word=? AND meaning=? AND priority>=0)",
                         rusqlite::params![normalize(word), normalize(meaning)],
                         |r| r.get(0),
                     )

@@ -847,20 +847,20 @@ mod tests {
         let db = db()?;
         let now = Utc::now();
         let p = Profile::load(&db, now)?;
-        assert_eq!(p.words.len(), 10243);
+        assert_eq!(p.words.len(), 10099);
         assert_eq!(
             p.words
                 .iter()
                 .map(|w| &w.word)
                 .collect::<HashSet<_>>()
                 .len(),
-            10243
+            10099
         );
         assert_eq!(
             p.bands.iter().map(|b| b.total).collect::<Vec<_>>(),
-            [1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 243]
+            [1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 99]
         );
-        assert_eq!(p.total.unchecked + p.total.excluded, 10243);
+        assert_eq!(p.total.unchecked + p.total.excluded, 10099);
         db.execute(
             "INSERT INTO discovery_answers VALUES('you',0,0,1,1),('you',1,0,1,1),('i',0,1,2,1)",
             [],
@@ -868,7 +868,7 @@ mod tests {
         let p = Profile::load(&db, now)?;
         assert_eq!(
             (p.total.self_reported, p.total.queued, p.total.learning, p.total.unchecked),
-            (1, 1, 0, 10241 - p.total.excluded)
+            (1, 1, 0, 10097 - p.total.excluded)
         );
         assert_eq!(p.bands[0].covered(), 2 + p.bands[0].excluded);
         assert!(item(&p, "i").needs_meaning);
@@ -973,7 +973,7 @@ mod tests {
         assert!(item(&later, "you").expected < item(&today, "you").expected);
         assert_eq!(item(&later, "you").status, Status::Learning);
         assert_eq!(today.outside.total, 1);
-        assert_eq!(today.bands.iter().map(|b| b.total).sum::<usize>(), 10243);
+        assert_eq!(today.bands.iter().map(|b| b.total).sum::<usize>(), 10099);
         Ok(())
     }
     #[test]
@@ -1038,7 +1038,7 @@ mod tests {
         assert!(is_excluded("america") && is_excluded("mike"));
         assert_eq!(
             p.estimate.bands.iter().map(|b| b.size).sum::<usize>() + excluded,
-            10243
+            10099
         );
         Ok(())
     }

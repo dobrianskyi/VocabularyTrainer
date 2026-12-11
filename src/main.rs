@@ -229,12 +229,12 @@ impl App {
     }
     // A star in a dictionary card drops that sense straight into study.
     fn add_hovered(&mut self, word: &str, meaning: &str) -> Result<()> {
-        let (_, added) = self.lib.add_dictionary_word(word, meaning)?;
+        let studying = self.lib.toggle_study(word, meaning)?;
         self.reload()?;
-        self.msg = if added {
+        self.msg = if studying {
             format!("Added {word} to study")
         } else {
-            format!("{word} is already in My words")
+            format!("Removed {word} from study")
         };
         Ok(())
     }
