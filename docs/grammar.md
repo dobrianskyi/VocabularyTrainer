@@ -30,7 +30,7 @@ id	tense	situation (ru)	sentence (ru)	answer (en)	form	reason (ru)
   tense names, no words of the answer.
 - **sentence** — what to say, in natural Russian, close to the English answer.
 - **answer** — the most natural English sentence, **at most 8 words, preferably 4–6**, words from the most frequent ~1,000
-  (never rarer than the first 3,000 of `english-frequency.txt`). Contractions as people speak: *I’ve*, *didn’t*.
+  (never rarer than the first 2,000 of `english-frequency.txt`). Contractions as people speak: *I’ve*, *didn’t*.
 - **form** — the verb form being trained, as it appears in the answer: `had left`, `am cooking`, `did … go`.
 - **reason** — shown after the answer, strictly `Суть: <the point>. А если сказать <the answer in the nearest other
   tense> — «<what it would mean>»: пропадёт «<what is lost>».`, up to 170 characters (at most 220). Example: «Суть: поезд

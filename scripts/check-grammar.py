@@ -38,7 +38,7 @@ make cut steal speak smoke tell ask see forget remember try stop like want enjoy
 bring take give win hair car phone house letter door window doctor
 cat milk bank room weather far late cold hot food money'''.split())
 NAMES = {'Tom', 'Anna', 'I'}
-MAX_WORDS, HARD_RANK, SOFT_RANK = 8, 3000, 1000
+MAX_WORDS, HARD_RANK, SOFT_RANK = 8, 2000, 1000
 
 
 def expand(answer):
