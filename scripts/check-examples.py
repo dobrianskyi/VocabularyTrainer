@@ -22,7 +22,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / 'assets'
 FILE = ASSETS / 'authored-frequency-examples.tsv'
-BASE_RANK = 2000      # other words may always come from the top 2,000
+# Other words may always come from levels A1–B1 (frequency-levels.tsv).
+BASE_RANK = sum(1 for line in (ASSETS / 'frequency-levels.tsv').read_text(encoding='utf-8').splitlines()
+                if line.split('\t')[1] in ('a1', 'a2', 'b1'))
 MAX_WORDS = 10        # hard limit for the English sentence
 PARTS = {'noun', 'verb', 'adjective', 'adverb', 'preposition', 'conjunction',
          'pronoun', 'determiner', 'interjection', 'numeral', 'modal verb', 'phrasal verb'}

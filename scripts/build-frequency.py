@@ -23,6 +23,14 @@ with gzip.open(assets / 'senses.tsv.gz', 'rt') as stream:
                 explicit_forms[fields[0]] = fields[2]
             else:
                 parts[fields[0]].add(fields[1])
+# Everyday spoken words explained in frequency-glosses.tsv that the bilingual
+# dictionary lacks. Other glossed tokens are forms, fillers or fragments.
+GLOSS_HEADWORDS = set("""okay alright gonna wanna gotta kinda dunno mr mom mommy mama papa pal sweetie doc
+anymore goodnight cellphone someplace tech undercover destiny heck""".split())
+for line in (assets / 'frequency-glosses.tsv').read_text().splitlines():
+    cells = line.split('\t')
+    if len(cells) > 1 and cells[0] in GLOSS_HEADWORDS:
+        parts[cells[0]].add(cells[1])
 verbs = {word for word, tags in parts.items() if 'verb' in tags}
 aliases = defaultdict(set)
 invalid_forms = {'lefted', 'lefting', 'lefts'}
@@ -75,7 +83,25 @@ timothy manchester amazon tong vatican wright mara che taliban sawyer hyung made
 cartwright chinatown bentley thatcher klingon wen dixie nashville tung sabine angelica tesla mari sora picard bigfoot
 lassie pascal chevy houdini reuben smurf dorian gaga yao ness weber heller fink alba cisco skype
 underwood medusa sami medina shanti hui shea sha porsche playboy nbc ipod iphone thunderbird terminator jedi
+bleep scoff squeal chirp creak blare thud sniffle squeak muffle crackle snarl inaudible suspenseful clink squawk
+clank neigh whimper whinny stammering
+milady milord ladyship fatso offscreen thunderclap stakeout scram retch schmuck gringo bleating blabber crummy
+runt lowlife wuss schnapps pika nightgown baloney birthmark laddie gigolo synchro goner nightcap intubate
+famished wacko seasick datum
 """.split())
+# Captions for the hard of hearing tag sounds ([grunts], [gasps], [applause]), which
+# lifts these words far above their use in general English. Their counts are divided
+# so that each lands near the geometric mean of its subtitle rank and its rank in
+# general English (wordfreq 3, all forms summed; computed 2026-12-17). Pure sound
+# words that are rare in general English are in DROP instead (2026-12-17).
+CAPTION_DIVISOR = {w: float(d) for w, d in (pair.split('>') for pair in """
+chuckle>6 grunt>6.9 gasp>4.6 groan>5.6 beep>5 narrator>3.6 applause>3.5 chatter>4.5 growl>3.9 sob>2.8
+pant>4 screech>3.8 exhale>4 announcer>3.2 giggle>2.4 moan>2.4 gunshot>3.3 honk>3.7 sniff>2.4 ding>2.5
+siren>3.2 wail>3.3 rumble>2.6 doorbell>4.2 murmur>2.8 hiss>2.7
+""".split())}
+# Common nouns that are also frequent character names in films (Jack, Frank,
+# Robin): most subtitle occurrences are the name, so the count is cut (2026-12-17).
+NAME_DIVISOR = {w: 10 for w in "jack frank smith roger dean jersey robin jay chuck potter heather delta teddy".split()}
 FOLD = dict(pair.split('>') for pair in """
 days>day minutes>minute words>word heads>head balls>ball points>point hearts>heart brains>brain
 bars>bar diamonds>diamond dishes>dish clubs>club funds>fund tails>tail curtains>curtain
@@ -90,7 +116,7 @@ eating>eat drinking>drink singing>sing listening>listen waiting>wait thinking>th
 seeing>see speaking>speak coming>come fighting>fight driving>drive sleeping>sleep
 holding>hold hanging>hang shouting>shout breathing>breathe planning>plan bleeding>bleed
 beating>beat cleaning>clean closing>close studying>study barking>bark approaching>approach
-learning>learn dating>date reading>read killing>kill
+learning>learn dating>date reading>read killing>kill guys>guy
 """.split())
 counts = Counter()
 with open(sys.argv[1], encoding='utf-8') as stream:
@@ -131,9 +157,65 @@ assert len(base) == len(set(base)) == 10000 and not set(base) & set(additions)
 assert set(FOLD.values()) <= set(base) | set(additions), set(FOLD.values()) - set(base) - set(additions)
 all_words = (set(base) | set(additions)) - DROP - set(FOLD)
 assert all(w in counts and counts[w] >= 0 for w in all_words)
-ordered = sorted(all_words, key=lambda word: (-counts[word], word))
-assert len(ordered) == len(all_words)
+assert set(CAPTION_DIVISOR) <= all_words, set(CAPTION_DIVISOR) - all_words
+for word, divisor in {**CAPTION_DIVISOR, **NAME_DIVISOR}.items():
+    if word in counts:
+        counts[word] = round(counts[word] / divisor)
+# Oxford-based order (2026-12-17). Every word gets a CEFR level: the Oxford
+# 3000/5000 level when it has one, otherwise the level whose band its
+# frequency falls in. Frequency is the geometric mean of the subtitle rank and
+# the general-English rank (general-frequency.tsv.gz), so neither film-only
+# nor encyclopedic words dominate. Words go level by level (A1, A2, B1, B2,
+# C1, then everything rarer), by frequency inside a level. The curated words
+# above are always kept; the list is filled up to SIZE with the most frequent
+# other dictionary words.
+SIZE = 20000
+LEVELS = ['a1', 'a2', 'b1', 'b2', 'c1']
+LEVEL_END = [1000, 2000, 3000, 4500, 6500]      # frequency position limits for words outside Oxford
+oxford = dict(line.split('\t') for line in (assets / 'oxford-levels.tsv').read_text().splitlines())
+general = {}
+for line in gzip.decompress((assets / 'general-frequency.tsv.gz').read_bytes()).decode().splitlines():
+    word, count = line.split('\t')
+    general[word] = int(count)
+def uk_variants(word):
+    """US spellings this word may be the British form of (colour → color)."""
+    out = set()
+    for a, b in (('our', 'or'), ('ise', 'ize'), ('isation', 'ization'), ('yse', 'yze'), ('tre', 'ter'),
+                 ('ogue', 'og'), ('ence', 'ense'), ('lled', 'led'), ('lling', 'ling'), ('ller', 'ler')):
+        if a in word:
+            out.add(word.replace(a, b))
+    return out - {word}
+glossed = GLOSS_HEADWORDS
+rejected = {line for line in (assets / 'frequency-rejected.txt').read_text().split('\n') if line and not line.startswith('#')}
+all_words -= rejected          # the review also covers curated entries
+pool = set(all_words)
+for word, count in counts.items():
+    if ((len(word) >= 3 or word in glossed) and count > 0 and word not in DROP and word not in artifacts and word not in FOLD and word not in rejected
+            and parts.get(word, set()) - {'proper noun', 'abbreviation', 'symbol', 'suffix', 'prefix'}
+            and not (aliases.get(word, set()) & (all_words | set(counts))) ):
+        pool.add(word)
+pool -= {w for w in pool - all_words if uk_variants(w) & pool}
+by_subtitles = {w: i for i, w in enumerate(sorted(pool, key=lambda w: (-counts[w], w)), 1)}
+by_general = {w: i for i, w in enumerate(sorted(pool, key=lambda w: (-general.get(w, 0), w)), 1)}
+blend = {w: (by_subtitles[w] * by_general[w]) ** 0.5 for w in pool}
+position = {w: i for i, w in enumerate(sorted(pool, key=lambda w: (blend[w], w)), 1)}
+def level(word):
+    # The easier of the Oxford level and the frequency level: very frequent
+    # words (an, sir, kid) are not held back by a later Oxford label.
+    by_frequency = next((i for i, end in enumerate(LEVEL_END) if position[word] <= end), len(LEVELS))
+    return min(LEVELS.index(oxford[word]), by_frequency) if word in oxford else by_frequency
+chosen = set(all_words) | {w for w in pool if w in oxford}
+for word in sorted(pool - chosen, key=lambda w: position[w]):
+    if len(chosen) >= SIZE:
+        break
+    chosen.add(word)
+all_words = chosen
+ordered = sorted(all_words, key=lambda word: (level(word), position[word], word))
+assert len(ordered) == len(all_words) == SIZE, len(ordered)
 (assets / 'english-frequency.txt').write_text('\n'.join(ordered)+'\n')
+with (assets / 'frequency-levels.tsv').open('w') as out:
+    for word in ordered:
+        print(word, (LEVELS + ['c2'])[level(word)], sep='\t', file=out)
 for form, base_word in FOLD.items():
     aliases[form] = {base_word}
 with (assets / 'frequency-verb-aliases.tsv').open('w') as out:
