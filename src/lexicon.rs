@@ -10,8 +10,10 @@ pub struct Sense {
 
 pub struct Lexicon {
     parts: HashMap<String, Vec<String>>,
-    /// Sorted (form, lemma) pairs; a form may have several lemmas.
-    russian: Vec<(&'static str, &'static str)>,
+    /// Russian form → lemmas, asked from the dictionary database on demand
+    /// (about 790,000 pairs stay on disk) and remembered for the run.
+    russian: std::cell::RefCell<HashMap<String, Vec<String>>>,
+    db: rusqlite::Connection,
     forms: HashMap<String, String>,
     senses: HashMap<String, Vec<Sense>>,
 }
@@ -73,13 +75,10 @@ impl Lexicon {
                 forms.entry(form).or_insert(base);
             }
         }
-        // Already lower-case and ё-folded by build-ru-lemmas.py; the dictionary
-        // returns them sorted and keeps the text for the whole run.
-        let russian: Vec<_> = crate::dictionary::text("ru_lemmas").lines().filter_map(|s| s.split_once('\t')).collect();
-        debug_assert!(russian.windows(2).all(|w| w[0] <= w[1]));
         Ok(Self {
             parts,
-            russian,
+            russian: Default::default(),
+            db: crate::dictionary::open()?,
             forms,
             senses,
         })
@@ -95,33 +94,62 @@ impl Lexicon {
             hits.sort_by(|a, b| (&a.2, &a.1).cmp(&(&b.2, &b.1)));
             hits
         };
-        let hits = collect(&word);
-        if hits.is_empty()
-            && let Some(lemma) = self.forms.get(&word)
-        {
-            return collect(lemma);
+        // A spelling may have its own entry as well as an inflected reading
+        // (sleeping, saw), or two different bases (leaves).
+        let mut hits = collect(&word);
+        for part in [Some("verb"), Some("noun"), None] {
+            if let Some(base) = self.pos_lemma(&word, part)
+                && base != word
+            {
+                for hit in collect(base) {
+                    if part.is_none_or(|p| hit.2 == p) && !hits.contains(&hit) {
+                        hits.push(hit);
+                    }
+                }
+            }
         }
         hits
     }
+
     pub(crate) fn pos_lemma(&self, word: &str, required: Option<&str>) -> Option<&str> {
-        let exact = |key: &str| {
+        let exact = |key: &str, part: Option<&str>| {
             self.parts
                 .get_key_value(key)
-                .filter(|(_, tags)| required.is_none_or(|p| tags.iter().any(|t| t == p)))
+                .filter(|(_, tags)| part.is_none_or(|p| tags.iter().any(|t| t == p)))
                 .map(|(lemma, _)| lemma.as_str())
         };
-        if let Some(lemma) = self
-            .forms
-            .get(word)
-            .and_then(|lemma| exact(lemma))
-            .or_else(|| exact(word))
+        // A noun such as "a saw" can also be an irregular past tense.
+        if required == Some("noun")
+            && (word.ends_with("ing") || exact(word, Some("verb")).is_some())
+            && let Some(key) = exact(word, required)
         {
-            return Some(lemma);
+            return Some(key);
         }
+        if let Some(base) = self.forms.get(word).and_then(|base| exact(base, required)) {
+            return Some(base);
+        }
+        // The frequency list also includes regular forms missing from the
+        // explicit dictionary aliases. Check the requested part before using it.
+        if !word.contains(' ') {
+            let base = crate::coverage::frequency_head(word);
+            if base != word
+                && let Some(key) = exact(base, required)
+            {
+                return Some(key);
+            }
+        }
+        if let Some(key) = exact(word, required) {
+            return Some(key);
+        }
+        if word.contains(' ') || !word.is_ascii() {
+            return None;
+        }
+        // Only accept a stem present in the dictionary with a compatible part.
         for (suffix, ending) in [
             ("'s", ""),
             ("ies", "y"),
             ("ied", "y"),
+            ("ying", "ie"),
             ("ing", ""),
             ("ing", "e"),
             ("ed", ""),
@@ -129,17 +157,39 @@ impl Lexicon {
             ("es", ""),
             ("s", ""),
         ] {
-            if let Some(base) = word.strip_suffix(suffix) {
-                if let Some(lemma) = exact(&format!("{base}{ending}")) {
-                    return Some(lemma);
-                }
-                if matches!(suffix, "ed" | "ing")
-                    && base.len() >= 2
-                    && base.as_bytes()[base.len() - 1] == base.as_bytes()[base.len() - 2]
-                    && let Some(lemma) = exact(&base[..base.len() - 1])
+            let Some(stem) = word.strip_suffix(suffix) else {
+                continue;
+            };
+            if stem.is_empty() || (suffix == "s" && (stem.len() < 2 || stem.ends_with('s'))) {
+                continue;
+            }
+            if suffix == "es"
+                && !["s", "x", "z", "ch", "sh", "o"]
+                    .iter()
+                    .any(|end| stem.ends_with(end))
+            {
+                continue;
+            }
+            let parts: &[&str] = match suffix {
+                "'s" => &["noun"],
+                "s" | "es" | "ies" => &["noun", "verb"],
+                _ => &["verb"],
+            };
+            let candidate = format!("{stem}{ending}");
+            for &part in parts {
+                if required.is_none_or(|p| p == part)
+                    && let Some(key) = exact(&candidate, Some(part))
                 {
-                    return Some(lemma);
+                    return Some(key);
                 }
+            }
+            if matches!(suffix, "ed" | "ing")
+                && stem.len() > 2
+                && required.is_none_or(|p| p == "verb")
+                && stem.as_bytes()[stem.len() - 1] == stem.as_bytes()[stem.len() - 2]
+                && let Some(key) = exact(&stem[..stem.len() - 1], Some("verb"))
+            {
+                return Some(key);
             }
         }
         None
@@ -258,52 +308,33 @@ impl Lexicon {
                     continue;
                 }
             }
-            let preferred = match prefix.to_ascii_lowercase().as_str() {
-                "i" | "you" | "we" | "they" | "he" | "she" | "to" | "will" | "can" | "should"
-                | "could" | "would" => "verb",
-                "a" | "an" | "the" | "my" | "your" => "noun",
+            let prefix = prefix.to_ascii_lowercase();
+            let preferred = match prefix.as_str() {
+                "i" | "you" | "we" | "they" | "he" | "she" | "it" | "to" | "will" | "can"
+                | "should" | "could" | "would" | "has" | "have" | "had" | "ve" => "verb",
+                "a" | "an" | "the" | "my" | "your" | "his" | "her" | "our" | "their" | "these"
+                | "those" | "many" | "two" | "three" => "noun",
                 "very" | "quite" => "adjective",
-                _ if self.forms.contains_key(form.as_str())
-                    || form.ends_with("ing")
-                    || form.ends_with("ed") =>
+                _ if form.ends_with("ing") || form.ends_with("ed") => "verb",
+                _ if !prefix.is_empty()
+                    && result.last().is_some_and(|(_, p)| *p == "noun")
+                    && (form.ends_with('s') || prefix.ends_with('s')) =>
                 {
                     "verb"
                 }
+                _ if form.ends_with('s') => "noun",
+                _ if self.forms.contains_key(&form) => "verb",
                 _ => "",
             };
-            // Some participles also have their own adjective entry (e.g. "printed").
-            // After a subject or perfect auxiliary, try the verb inflection first.
-            let verb_context = matches!(
-                prefix.to_ascii_lowercase().as_str(),
-                "i" | "you"
-                    | "we"
-                    | "they"
-                    | "he"
-                    | "she"
-                    | "have"
-                    | "has"
-                    | "had"
-                    | "already"
-                    | "just"
-                    | "ve"
-            ) || (form.ends_with("ing")
-                && matches!(
-                    prefix.to_ascii_lowercase().as_str(),
-                    "am" | "is" | "are" | "was" | "were" | "m" | "re"
-                ));
-            let verbal =
-                single_end == i && verb_context && (form.ends_with("ed") || form.ends_with("ing"));
-            let lemma = if verbal {
-                self.pos_lemma(&form, Some("verb")).or(lemma)
+            let lemma = if single_end == i && !preferred.is_empty() {
+                self.pos_lemma(&form, Some(preferred)).or(lemma)
             } else {
                 lemma
             };
             if let Some(key) = lemma
                 && let Some(tags) = self.parts.get(key)
             {
-                let pos = if verbal && tags.iter().any(|p| p == "verb") {
-                    "verb"
-                } else if key.contains(' ') {
+                let pos = if key.contains(' ') {
                     "expression"
                 } else {
                     tags.iter()
@@ -343,17 +374,27 @@ impl Lexicon {
             .is_none_or(|(_, pos)| *pos == sense.pos)
     }
     /// Every dictionary form of a Russian word form («моя» → мой, мыть).
-    fn ru_lemmas<'a>(&'a self, form: &'a str) -> impl Iterator<Item = &'a str> + 'a {
-        let start = self.russian.partition_point(|(f, _)| *f < form);
-        self.russian[start..].iter().take_while(move |(f, _)| *f == form).map(|(_, lemma)| *lemma)
+    /// Forms are lower-case and ё-folded (build-ru-lemmas.py).
+    pub(crate) fn ru_lemmas(&self, form: &str) -> Vec<String> {
+        if let Some(found) = self.russian.borrow().get(form) {
+            return found.clone();
+        }
+        let found: Vec<String> = self
+            .db
+            .prepare_cached("SELECT lemma FROM ru_lemmas WHERE form=?")
+            .and_then(|mut s| s.query_map([form], |r| r.get(0)).map(|rows| rows.flatten().collect()))
+            .unwrap_or_default();
+        self.russian.borrow_mut().insert(form.to_owned(), found.clone());
+        found
     }
     fn matches(&self, token: &str, goal: &str, ru: bool) -> bool {
         if token == goal {
             return true;
         }
         if ru {
-            let goals: Vec<&str> = self.ru_lemmas(goal).chain([goal]).collect();
-            if self.ru_lemmas(token).chain([token]).any(|lemma| goals.contains(&lemma)) {
+            let mut goals = self.ru_lemmas(goal);
+            goals.push(goal.to_owned());
+            if self.ru_lemmas(token).iter().map(String::as_str).chain([token]).any(|lemma| goals.iter().any(|g| g == lemma)) {
                 return true;
             }
             // Short adjectives («совместимы», «готов») of words outside the
@@ -367,33 +408,20 @@ impl Lexicon {
                         && token.strip_prefix(stem).is_some_and(|rest| matches!(rest, "" | "а" | "о" | "ы" | "и"))
                 });
         }
-        if let Some(lemma) = self.forms.get(token) {
-            return lemma == goal;
+        if self.forms.get(token).is_some_and(|base| base == goal)
+            || crate::coverage::frequency_head(token) == goal
+        {
+            return true;
         }
-        for (end, replace) in [
-            ("ies", "y"),
-            ("ied", "y"),
-            ("es", ""),
-            ("s", ""),
-            ("ed", ""),
-            ("ed", "e"),
-            ("ing", ""),
-            ("ing", "e"),
-        ] {
-            if let Some(base) = token.strip_suffix(end) {
-                if format!("{base}{replace}") == goal {
-                    return true;
-                }
-                if matches!(end, "ed" | "ing")
-                    && goal.is_ascii()
-                    && goal
-                        .chars()
-                        .last()
-                        .is_some_and(|c| base.strip_suffix(c) == Some(goal))
-                {
-                    return true;
-                }
-            }
+        if let Some(tags) = self.parts.get(goal) {
+            return tags
+                .iter()
+                .any(|part| self.pos_lemma(token, Some(part)) == Some(goal));
+        }
+        // User-defined words may not have a dictionary entry.
+        if token.is_ascii() && goal.is_ascii() && !goal.is_empty() {
+            let forms = crate::verbs::regular(goal);
+            return token == forms.third || token == forms.past || token == forms.ing;
         }
         false
     }

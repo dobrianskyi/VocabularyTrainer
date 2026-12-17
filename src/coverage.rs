@@ -162,7 +162,7 @@ impl Band {
         self.needs_meaning += usize::from(w.needs_meaning);
     }
 }
-/// Sample of one band of 1000 frequency positions in the active direction.
+/// Sample of one band of the word list (a level or a C2 part) in the active direction.
 #[derive(Clone, Default, Debug)]
 pub(crate) struct BandEstimate {
     /// Positions that are vocabulary (fragments and names excluded).
@@ -201,7 +201,7 @@ impl BandEstimate {
     }
 }
 /// Fewer checked words than this in a band are not extrapolated: a couple of
-/// reviewed video words would otherwise stand for a whole band of 1000.
+/// reviewed video words would otherwise stand for a whole band.
 pub(crate) const MIN_BAND_SAMPLE: usize = 10;
 #[derive(Clone, Default, Debug)]
 pub(crate) struct Estimate {
@@ -269,7 +269,7 @@ pub(crate) fn remembered(confirmed: bool, stability: f32, recall: f64) -> bool {
     confirmed && (stability >= REMEMBERED_STABILITY_DAYS || recall >= 0.9 - 1e-6)
 }
 pub(crate) struct Profile {
-    pub bands: [Band; 11],
+    pub bands: [Band; crate::study::BAND_COUNT],
     pub outside: Band,
     pub total: Band,
     pub words: Vec<Word>,
@@ -433,7 +433,7 @@ impl Profile {
             estimate: Estimate::default(),
         };
         let active = usize::from(reverse);
-        let mut estimate = vec![BandEstimate::default(); 11];
+        let mut estimate = vec![BandEstimate::default(); crate::study::BAND_COUNT];
         for word in words {
             let rank = ranks.get(word.as_str()).copied();
             let source = sources.remove(&word).unwrap_or_default();
@@ -495,7 +495,7 @@ impl Profile {
             };
             profile.total.add(&item);
             if let Some(rank) = rank {
-                let band = (rank - 1) / 1000;
+                let band = crate::study::band_index(Some(rank as u32));
                 profile.bands[band].add(&item);
                 if !excluded {
                     let e = &mut estimate[band];
@@ -515,10 +515,10 @@ impl Profile {
     }
 }
 
+/// "A1 · 1–1,306": the band's level and its list positions.
 pub(crate) fn band_label(band: usize) -> String {
-    let start = band * 1000 + 1;
-    let end = ((band + 1) * 1000).min(frequency().lines().count());
-    format!("{}–{}", thousands(start as f64), thousands(end as f64))
+    let range = crate::study::band_range(band);
+    format!("{} · {}–{}", crate::study::BANDS[band].0, thousands((range.start + 1) as f64), thousands(range.end as f64))
 }
 pub(crate) fn thousands(value: f64) -> String {
     let digits = format!("{:.0}", value.max(0.).round());
@@ -635,7 +635,7 @@ impl View {
             ],
         );
         ui.weak("One spelling counts once, across meanings and directions. Self-reports are separate from review evidence.");
-        Ok(ui.button("Coverage by thousands").clicked())
+        Ok(ui.button("Coverage by level").clicked())
     }
     pub fn show(&mut self, ui: &mut Ui, lib: &Library) -> Result<bool> {
         self.update(lib)?;
@@ -850,20 +850,20 @@ mod tests {
         let db = db()?;
         let now = Utc::now();
         let p = Profile::load(&db, now)?;
-        assert_eq!(p.words.len(), 10099);
+        assert_eq!(p.words.len(), 20000);
         assert_eq!(
             p.words
                 .iter()
                 .map(|w| &w.word)
                 .collect::<HashSet<_>>()
                 .len(),
-            10099
+            20000
         );
         assert_eq!(
             p.bands.iter().map(|b| b.total).collect::<Vec<_>>(),
-            [1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 99]
+            (0..crate::study::BAND_COUNT).map(|b| crate::study::band_range(b).len()).collect::<Vec<_>>()
         );
-        assert_eq!(p.total.unchecked + p.total.excluded, 10099);
+        assert_eq!(p.total.unchecked + p.total.excluded, 20000);
         db.execute(
             "INSERT INTO discovery_answers VALUES('you',0,0,1,1),('you',1,0,1,1),('i',0,1,2,1)",
             [],
@@ -871,7 +871,7 @@ mod tests {
         let p = Profile::load(&db, now)?;
         assert_eq!(
             (p.total.self_reported, p.total.queued, p.total.learning, p.total.unchecked),
-            (1, 1, 0, 10097 - p.total.excluded)
+            (1, 1, 0, 19998 - p.total.excluded)
         );
         assert_eq!(p.bands[0].covered(), 2 + p.bands[0].excluded);
         assert!(item(&p, "i").needs_meaning);
@@ -976,7 +976,7 @@ mod tests {
         assert!(item(&later, "you").expected < item(&today, "you").expected);
         assert_eq!(item(&later, "you").status, Status::Learning);
         assert_eq!(today.outside.total, 1);
-        assert_eq!(today.bands.iter().map(|b| b.total).sum::<usize>(), 10099);
+        assert_eq!(today.bands.iter().map(|b| b.total).sum::<usize>(), 20000);
         Ok(())
     }
     #[test]
@@ -1000,7 +1000,7 @@ mod tests {
         assert_eq!(calibration(10, 10), 14. / 15.);
         let db = db()?;
         let now = Utc::now();
-        let band: Vec<_> = frequency().lines().take(1000).filter(|w| !is_excluded(w)).collect();
+        let band: Vec<_> = frequency().lines().take(crate::study::band_range(0).len()).filter(|w| !is_excluded(w)).collect();
         // 20 known (4 of them checked: 3 remembered), 10 learn.
         for (i, w) in band.iter().take(30).enumerate() {
             db.execute(
@@ -1034,14 +1034,14 @@ mod tests {
         assert!(p.estimate.low <= mid && mid <= p.estimate.high);
         assert!(headline(&p.estimate).contains("based on 30 checked words in 1 band"));
         // Names and fragments are outside every denominator.
-        assert_eq!(b.size, 1000 - p.bands[0].excluded);
+        assert_eq!(b.size, crate::study::band_range(0).len() - p.bands[0].excluded);
         let excluded: usize = p.bands.iter().map(|b| b.excluded).sum();
         // The bundled list is already curated (no names or fragments left).
         assert!(frequency().lines().all(|w| !is_excluded(w)));
         assert!(is_excluded("america") && is_excluded("mike"));
         assert_eq!(
             p.estimate.bands.iter().map(|b| b.size).sum::<usize>() + excluded,
-            10099
+            20000
         );
         Ok(())
     }

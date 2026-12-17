@@ -4,19 +4,23 @@ mod dictionary;
 mod discovery;
 mod grammar;
 mod learning;
+mod problem;
 mod lexicon;
 mod library;
 mod statistics;
 mod study;
 mod sync;
 mod verbs;
+mod tense_guide;
+mod timing;
 mod word_hover;
+mod wordbook;
 use anyhow::Result;
 use chrono::{DateTime, Local, Utc};
 use eframe::egui::{self, Ui};
 use library::{Entry, Library, data_root};
 use std::collections::HashMap;
-#[derive(PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Page {
     Discover,
     DiscoveryStats,
@@ -29,6 +33,7 @@ enum Page {
     AddWord,
     Stats,
     TenseStats,
+    Dictionary,
 }
 #[derive(Clone, Copy)]
 enum MenuAction {
@@ -42,18 +47,26 @@ enum MenuAction {
     Import,
     Add,
     AndroidSync,
+    Dictionary,
 }
 
 struct App {
     discovery: discovery::Discovery,
     statistics: statistics::View,
+    wordbook: wordbook::View,
     coverage: coverage::View,
-    answer_started: std::time::Instant,
+    /// Pages visited before the current one, for the Back button.
+    history: Vec<Page>,
+    /// The current page change comes from Back and is not recorded.
+    going_back: bool,
+    /// Attentive time on the current card (see timing.rs).
+    clock: timing::AnswerClock,
     reverse: bool,
     grammar: grammar::Drill,
     syncing: Option<std::thread::JoinHandle<Result<bool>>>,
     sync_status: String,
     show_sync_result: bool,
+    undo_grace: std::time::Instant,
     sync_due: std::time::Instant,
     sync_changes: u64,
     synced_once: bool,
@@ -67,9 +80,12 @@ struct App {
     reveal: bool,
     hint: bool,
     msg: String,
+    notes: problem::Details,
     edit: Entry,
     options: Vec<(String, String, String, bool)>,
     lookup: String,
+    /// Add word: put the new word at the front of the new-card queue.
+    study_first: bool,
     manual_meaning: String,
     manual_en: String,
     manual_ru: String,
@@ -77,6 +93,8 @@ struct App {
     meanings: Vec<(String, String, String)>,
     filter: String,
     band: usize,
+    replay: std::collections::VecDeque<(String, bool)>,
+    replay_filter: learning::RepeatFilter,
     active: String,
     day: chrono::NaiveDate,
     limit: u32,
@@ -166,7 +184,7 @@ impl App {
             if self.sync_changes != self.lib.db.total_changes() {
                 self.sync_due = self.sync_due.min(Instant::now() + Duration::from_secs(4));
             }
-            if Instant::now() >= self.sync_due {
+            if Instant::now() >= self.sync_due.max(self.undo_grace) {
                 self.start_sync(false)?;
             }
         }
@@ -202,6 +220,9 @@ impl App {
         };
         remap(&mut self.preview_id);
         remap(&mut self.active);
+        for (id, _) in &mut self.replay {
+            remap(id);
+        }
         remap(&mut self.edit.id);
         if self.page == Page::Discover {
             self.discovery.refresh(&self.lib, self.reverse)?;
@@ -229,6 +250,31 @@ impl App {
         Ok(())
     }
     // A star in a dictionary card drops that sense straight into study.
+    /// A star (add or remove) or Study first pressed on a word card.
+    fn apply_pick(&mut self, pick: &wordbook::Pick) -> Result<()> {
+        if pick.first {
+            let first: Option<String> = self
+                .lib
+                .db
+                .query_row(
+                    "SELECT id FROM cards WHERE word=? AND meaning=? AND priority=1",
+                    rusqlite::params![library::normalize(&pick.word), library::normalize(&pick.meaning)],
+                    |r| r.get(0),
+                )
+                .ok();
+            if let Some(id) = first {
+                self.lib.set_priority(&id, 0)?;
+                self.msg = format!("{} is back in the normal queue", pick.word);
+            } else {
+                self.lib.study_first(&pick.word, &pick.meaning)?;
+                self.msg = format!("{} will come first in Study", pick.word);
+            }
+            self.reload()?;
+            Ok(())
+        } else {
+            self.add_hovered(&pick.word, &pick.meaning)
+        }
+    }
     fn add_hovered(&mut self, word: &str, meaning: &str) -> Result<()> {
         let studying = self.lib.toggle_study(word, meaning)?;
         self.reload()?;
@@ -304,6 +350,8 @@ impl App {
                 self.msg.clear();
             }
             let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            ui.checkbox(&mut self.study_first, "Study first — put it at the front of the new-card queue")
+                .on_hover_text("Otherwise the word joins the end of the queue of new cards.");
             search = (ui
                 .add_sized(
                     [ui.available_width(), 44.],
@@ -379,6 +427,9 @@ impl App {
                 &self.manual_en,
                 &self.manual_ru,
             )?;
+            if self.study_first {
+                self.lib.set_priority(&id, 1)?;
+            }
             self.reload()?;
             self.preview_id = id;
             self.preview_answer = true;
@@ -392,6 +443,9 @@ impl App {
         }
         if let Some((word, meaning, _)) = selected {
             let (id, added) = self.lib.add_dictionary_word(&word, &meaning)?;
+            if self.study_first {
+                self.lib.set_priority(&id, 1)?;
+            }
             self.reload()?;
             self.preview_id = id;
             self.preview_answer = true;
@@ -409,6 +463,7 @@ impl App {
         // Suggest alternatives at once: pick the sentence you like instead
         // of typing your own.
         self.options = self.lib.suggest(&e.word, &e.meaning, &e.context)?;
+        self.notes = problem::load(&self.lib.db, &e.id)?;
         self.edit = e;
         self.page = Page::Edit;
         self.msg.clear();
@@ -438,6 +493,7 @@ impl App {
             (
                 "Library",
                 &[
+                    ("Dictionary", Dictionary),
                     #[cfg(not(target_os = "android"))]
                     ("Import from RivPlayer", Import),
                     ("Add word", Add),
@@ -482,6 +538,7 @@ impl App {
                                         Discover => self.page == Page::Discover,
                                         Grammar => self.page == Page::Grammar,
                                         Words => self.page == Page::Words,
+                                        Dictionary => self.page == Page::Dictionary,
                                         Statistics => {
                                             matches!(
                                                 self.page,
@@ -519,6 +576,14 @@ impl App {
         });
         action
     }
+    /// Return to the previous page.
+    fn go_back(&mut self) {
+        if let Some(page) = self.history.pop() {
+            self.page = page;
+            self.going_back = true;
+            self.msg.clear();
+        }
+    }
     fn navigation(&mut self, ui: &mut Ui) -> Result<()> {
         use MenuAction::*;
         let mut action = None;
@@ -534,17 +599,29 @@ impl App {
                 Page::Edit => "Edit card".into(),
                 Page::AddWord => "Add word".into(),
                 Page::Preview => "Card preview".into(),
+                Page::Dictionary => "Dictionary".into(),
             };
             let title = egui::RichText::new(title)
                 .size(if compact { 22. } else { 25. })
                 .strong();
-            if compact {
-                let width = (ui.available_width() - 120.).max(32.);
-                ui.add_sized(
-                    [width, 46.],
-                    egui::Label::new(title).wrap().halign(egui::Align::Min),
+            if !self.history.is_empty() {
+                let back = ui
+                    .add_sized([46., 46.], egui::Button::new(""))
+                    .on_hover_text("Back");
+                // Drawn, not a glyph: the interface font has no arrows.
+                let center = back.rect.center();
+                let stroke = egui::Stroke::new(2., ui.style().interact(&back).fg_stroke.color);
+                ui.painter().line_segment([center + egui::vec2(-8., 0.), center + egui::vec2(8., 0.)], stroke);
+                ui.painter().line(
+                    vec![center + egui::vec2(-2., -6.), center + egui::vec2(-8., 0.), center + egui::vec2(-2., 6.)],
+                    stroke,
                 );
-            } else {
+                if back.clicked() {
+                    self.go_back();
+                }
+            }
+            // On a phone the search bar takes the place of the page title.
+            if !compact {
                 ui.heading(title);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -565,6 +642,10 @@ impl App {
                 if !compact && self.page == Page::Grammar && ui.button("Grammar stats").clicked() {
                     self.page = Page::TenseStats;
                 }
+                let width = (ui.available_width() - 8.).min(if compact { 600. } else { 420. });
+                if self.wordbook.search_bar(ui, width) {
+                    self.page = Page::Dictionary;
+                }
             });
         });
         if let Some(command) = action {
@@ -581,6 +662,10 @@ impl App {
                 Settings => self.page = Page::Settings,
                 Grammar => self.page = Page::Grammar,
                 Words => self.page = Page::Words,
+                Dictionary => {
+                    self.page = Page::Dictionary;
+                    self.wordbook.focus();
+                }
                 Statistics => {
                     self.page = if self.page == Page::Grammar {
                         Page::TenseStats
@@ -643,6 +728,18 @@ impl App {
         Ok(())
     }
     fn study_limits(&mut self, ui: &mut Ui) -> Result<()> {
+        let mut ahead: i64 = self.lib.db.query_row("SELECT learn_ahead FROM study_settings WHERE id=1", [], |r| r.get(0))?;
+        let stored = ahead;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Learn Ahead");
+            for (seconds, label) in [(0, "Off"), (120, "2 min"), (300, "5 min"), (1200, "20 min")] {
+                ui.selectable_value(&mut ahead, seconds, label);
+            }
+        });
+        if ahead != stored {
+            self.lib.db.execute("UPDATE study_settings SET learn_ahead=? WHERE id=1", [ahead])?;
+        }
+        ui.weak("Strict by default: early learning steps appear only when enabled and the due queue is empty.");
         let mut limit = self.limit;
         design::study_number(ui, "Daily review limit", &mut limit, 1..=9999);
         if limit != self.limit {
@@ -682,8 +779,13 @@ impl App {
                 library::LEECH_LAPSES
             ));
             for (id, word, meaning, lapses, paused) in leeches {
-                ui.horizontal(|ui| -> Result<()> {
+                ui.horizontal_wrapped(|ui| -> Result<()> {
                     ui.label(format!("{word} — {meaning} · {lapses} lapses"));
+                    if ui.small_button("Improve").clicked()
+                        && let Some(e) = self.rows.iter().find(|e| e.id == id).cloned()
+                    {
+                        self.editor(e)?;
+                    }
                     if paused {
                         ui.weak("paused");
                     } else if ui.small_button("Pause").clicked() {
@@ -699,8 +801,48 @@ impl App {
         ui.heading("Card statistics (Anki)");
         self.statistics.show(ui, &self.lib)
     }
+    fn replay_today(&mut self, ui: &mut Ui, width: f32) {
+        while let Some((id, reverse)) = self.replay.front() {
+            let Some(e) = self.rows.iter().find(|e| e.id == *id) else {
+                self.replay.pop_front();
+                self.reveal = false;
+                continue;
+            };
+            let mut stop = false;
+            ui.horizontal(|ui| {
+                ui.label(format!("Repeat · {} left · No stats", self.replay.len()));
+                stop = ui.button("Exit").clicked();
+            });
+            egui::ScrollArea::vertical()
+                .id_salt(("replay", id, reverse))
+                .auto_shrink([false, false])
+                .max_height((ui.available_height() - 72.).max(50.))
+                .show(ui, |ui| study::card(ui, &self.lib, e, self.reveal, false, *reverse, None));
+            let label = if !self.reveal { "Show answer" } else if self.replay.len() == 1 { "Finish" } else { "Next" };
+            let advance = ui.add_sized([width, 52.], design::primary(label)).clicked()
+                || (!ui.ctx().egui_wants_keyboard_input() && ui.input(|i| i.key_pressed(egui::Key::Space) || i.key_pressed(egui::Key::Enter)));
+            if stop {
+                self.replay.clear();
+                self.reveal = false;
+            } else if advance {
+                if self.reveal {
+                    self.replay.pop_front();
+                }
+                self.reveal = !self.reveal;
+            }
+            return;
+        }
+    }
+    fn today_review_events(&self) -> Result<Vec<learning::ReviewEvent>> {
+        let mut stmt = self.lib.db.prepare("SELECT card,reverse,reviewed,rating FROM word_history ORDER BY reviewed,seq")?;
+        Ok(stmt.query_map([], |r| Ok(learning::ReviewEvent {
+            id: r.get(0)?, reverse: r.get(1)?, at: r.get(2)?, rating: r.get(3)?,
+        }))?.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
     fn show(&mut self, ui: &mut Ui) -> Result<()> {
+        let panel_width = ui.available_width();
         if self.day != library::study_day(Utc::now()) {
+            self.replay.clear();
             self.active.clear();
             self.reload()?;
         }
@@ -732,6 +874,7 @@ impl App {
         }
         ui.add_space(12.);
         if self.page != Page::Study {
+            self.replay.clear();
             self.active.clear();
         }
         if matches!(
@@ -758,6 +901,10 @@ impl App {
         }
         match self.page {
             Page::Study => {
+                if !self.replay.is_empty() {
+                    self.replay_today(ui, panel_width);
+                    return Ok(());
+                }
                 if let Some((id, word, lapses)) = self.leech.clone() {
                     let mut close = false;
                     design::surface(ui).show(ui, |ui| -> Result<()> {
@@ -767,7 +914,7 @@ impl App {
                              It costs many reviews; a clearer example or a pause usually helps."
                         ));
                         ui.horizontal_wrapped(|ui| -> Result<()> {
-                            if ui.button("Edit example").clicked() {
+                            if ui.button("Improve word").clicked() {
                                 if let Some(e) = self.rows.iter().find(|e| e.id == id).cloned() {
                                     self.editor(e)?;
                                 }
@@ -790,13 +937,105 @@ impl App {
                     ui.add_space(8.);
                 }
                 let now = Utc::now().timestamp();
-                let due = learning::queue(
+                let ahead: i64 = self.lib.db.query_row("SELECT learn_ahead FROM study_settings WHERE id=1", [], |r| r.get(0))?;
+                let start_day = library::day_start(Utc::now());
+                let review_done: u32 = self.lib.db.query_row(
+                    "SELECT count(*) FROM active_word_history WHERE reviewed>=? AND coalesce(json_extract(log,'$.review_kind'),'review')='review'",
+                    [start_day], |r| r.get(0),
+                )?;
+                let progress = learning::study_summary(&self.rows, now, self.new_done, self.new_limit, review_done, self.limit);
+                let pending_new = self.rows.iter().any(|e| e.priority >= 0 && e.reviews == 0 && !e.ru.is_empty() && e.due <= now);
+                let can_undo = self.lib.can_undo_grade()?;
+                let mut undo = false;
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!("New {}/{}", progress.new_done, progress.new_limit));
+                    ui.label(format!("Learning {}", progress.learning_total));
+                    ui.label(format!("Reviews {}/{}", progress.review_done, progress.review_done as usize + progress.review_due));
+                    undo = ui.add_enabled(can_undo, egui::Button::new("Undo"))
+                        .on_hover_text("Undo last grade before sync (up to 10 minutes)").clicked();
+                });
+                if undo {
+                    let (card, reverse) = self.lib.undo_last_grade()?;
+                    self.undo_grace = std::time::Instant::now();
+                    self.active = if reverse == self.reverse { card } else { String::new() };
+                    self.clock.restart();
+                    self.reveal = false;
+                    self.hint = false;
+                    self.leech = None;
+                    self.msg.clear();
+                    self.reload()?;
+                    return Ok(());
+                }
+                if pending_new && (self.new_done >= self.new_limit || self.done >= self.limit) {
+                    let add = ui.horizontal_wrapped(|ui| {
+                        ui.label(format!("Due in 1 / 3 / 7 days: {} / {} / {}",
+                            learning::forecast_reviews(&self.rows, now, 1),
+                            learning::forecast_reviews(&self.rows, now, 3),
+                            learning::forecast_reviews(&self.rows, now, 7)));
+                        ui.button("+5 new").clicked()
+                    }).inner;
+                    if add {
+                        self.lib.add_more_words_today(5)?;
+                        self.reload()?;
+                        return Ok(());
+                    }
+                }
+                let due = learning::queue_with_ahead(
                     &self.rows,
                     now,
                     self.limit.saturating_sub(self.done) as usize,
                     self.new_limit.saturating_sub(self.new_done) as usize,
+                    ahead,
                 );
-                ui.label(format!("Today: {} cards · {} remaining", self.done as usize + due.len(), due.len()));
+                egui::CollapsingHeader::new("Review forecast · active direction").show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for (days, label) in [(1, "Tomorrow"), (3, "In 3 days"), (7, "In 7 days")] {
+                            ui.label(format!("{label}: {} reviews", learning::forecast_reviews(&self.rows, now, days)));
+                        }
+                    });
+                    ui.weak("Scheduled review cards only; new cards and intraday learning steps are excluded.");
+                });
+                if let Some(next) = self.rows.iter()
+                    .filter(|e| e.priority >= 0 && e.reviews > 0 && e.step < 2 && e.due > now && !e.ru.is_empty())
+                    .map(|e| e.due).min()
+                {
+                    ui.weak(format!("Next learning step in {}:{:02}", (next - now) / 60, (next - now) % 60));
+                }
+                let mut start_replay = false;
+                ui.horizontal_wrapped(|ui| {
+                    let start = library::day_start(Utc::now());
+                    let answered = self.rows.iter().any(|e| {
+                        [e.last_review, e.other_last_review].into_iter().flatten()
+                            .any(|t| (start..=now).contains(&t))
+                    });
+                    egui::ComboBox::from_id_salt("study-repeat-filter")
+                        .selected_text(match self.replay_filter {
+                            learning::RepeatFilter::All => "Repeat: All today",
+                            learning::RepeatFilter::Again => "Repeat: Again",
+                            learning::RepeatFilter::AgainHard => "Repeat: Again + Hard",
+                            learning::RepeatFilter::NewFirstRatedToday => "Repeat: New today",
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.replay_filter, learning::RepeatFilter::All, "All answered today");
+                            ui.selectable_value(&mut self.replay_filter, learning::RepeatFilter::Again, "Only Again today");
+                            ui.selectable_value(&mut self.replay_filter, learning::RepeatFilter::AgainHard, "Again + Hard today");
+                            ui.selectable_value(&mut self.replay_filter, learning::RepeatFilter::NewFirstRatedToday, "New, first rated today");
+                        });
+                    start_replay = ui.add_enabled(answered, egui::Button::new("Repeat · No stats")).clicked();
+                });
+                if start_replay {
+                    self.msg.clear();
+                    self.replay = if self.replay_filter == learning::RepeatFilter::All {
+                        learning::replay(&self.rows, now)
+                    } else {
+                        learning::replay_filtered(&self.today_review_events()?, now, self.replay_filter)
+                    };
+                    self.reveal = false;
+                    if self.replay.is_empty() { self.msg = "No answers match this filter today".into(); }
+                }
+                if !self.replay.is_empty() {
+                    return Ok(());
+                }
                 // Only one direction is studied at a time; the other one keeps
                 // accumulating due reviews silently otherwise.
                 let other = self.rows.iter().filter(|e| {
@@ -830,7 +1069,7 @@ impl App {
                             row.views = e.views;
                         }
                         self.active = e.id.clone();
-                        self.answer_started = std::time::Instant::now();
+                        self.clock.restart();
                         self.reveal = false;
                         self.hint = false;
                     }
@@ -875,6 +1114,7 @@ impl App {
                     egui::Frame::new()
                         .inner_margin(egui::Margin::symmetric(6, 4))
                         .show(ui, |ui| {
+                            ui.set_width((panel_width - 12.).max(1.));
                             ui.spacing_mut().item_spacing.x = 12.;
                             if self.reveal {
                                 if self.preview_items.is_empty() {
@@ -914,14 +1154,19 @@ impl App {
                             }
                         });
                     }
+                    if self.reveal {
+                        self.clock.reveal();
+                    }
                     if let Some(r) = grade {
                         let was_review = e.step >= 2 && e.reviews > 0;
-                        self.lib.grade_timed(
-                            &e,
-                            r,
-                            false,
-                            Some(self.answer_started.elapsed().as_millis().min(60_000) as u64),
-                        )?;
+                        let timing = self.clock.finish();
+                        self.lib.grade_timed(&e, r, false, Some(&timing))?;
+                        // The next review shows the word in another sentence and tense.
+                        if r != library::Rating::Again {
+                            self.lib.rotate_example(&e)?;
+                        }
+                        // Allow time to correct a mistap before automatic publication.
+                        self.undo_grace = std::time::Instant::now() + std::time::Duration::from_secs(30);
                         if r == library::Rating::Again && was_review {
                             let lapses = self.lib.lapses(&e.id, e.reverse)?;
                             if Library::is_new_leech(lapses) {
@@ -973,14 +1218,6 @@ impl App {
                         ui.add_sized([ui.available_width(), 46.], egui::Button::new(label))
                             .clicked()
                     };
-                    let more_new = self.rows.iter().any(|e| {
-                        e.priority >= 0 && e.reviews == 0 && !e.ru.is_empty() && e.due <= now
-                    });
-                    if more_new && action(ui, "Add 5 more words for today") {
-                        self.lib.add_more_words_today(5)?;
-                        self.reload()?;
-                        self.active.clear();
-                    }
                     if scheduled == 0 && action(ui, "Discover words") {
                         self.discovery.refresh(&self.lib, self.reverse)?;
                         self.page = Page::Discover;
@@ -1037,14 +1274,19 @@ impl App {
                             Some(items) => format!("Using personal weights trained on {items} reviews."),
                             None => "Using Anki's FSRS-6 default weights.".into(),
                         });
-                        ui.weak("Weights are refitted weekly after 200+ reviews and kept only if they predict your answers better.");
+                        ui.weak("After 200 eligible examples, weights are checked at most weekly with 100 new examples and kept only if predictions improve.");
+                        let examples: i64 = self.lib.db.query_row(
+                            "SELECT coalesce(sum(n-1),0) FROM (SELECT count(*) n FROM word_history GROUP BY card,reverse)",
+                            [], |r| r.get(0),
+                        )?;
+                        ui.label(format!("Personalization data: {examples}/200 eligible examples{}", if examples >= 200 { " · threshold reached" } else { " · collecting" }));
                         if !result.is_empty() {
                             ui.weak(format!("Last optimization: {result}"));
                         }
                         ui.add_space(12.);
                         ui.heading("Parts of speech");
                         ui.label("Word colours show frequency. Underlines show parts of speech.");
-                        ui.horizontal_wrapped(|ui| {
+                ui.horizontal_wrapped(|ui| {
                             for pos in [
                                 "noun",
                                 "verb",
@@ -1082,6 +1324,11 @@ impl App {
             }
             Page::Grammar => self.grammar.show(ui, &self.lib, self.reverse)?,
             Page::AddWord => self.show_add_word(ui)?,
+            Page::Dictionary => {
+                if let Some(pick) = self.wordbook.show(ui, &self.lib) {
+                    self.apply_pick(&pick)?;
+                }
+            }
             Page::Words => {
                 if ui
                     .add_sized([128., 44.], egui::Button::new("Add word"))
@@ -1260,6 +1507,11 @@ impl App {
                             if design::field(ui, "English answer", &mut self.edit.en) || ru {
                                 self.edit.credit.clear();
                             }
+                            design::field(ui, "Association · this device", &mut self.notes.association);
+                            ui.collapsing("Extra example · this device", |ui| {
+                                design::field(ui, "Personal example", &mut self.notes.example_en);
+                                design::field(ui, "Example translation", &mut self.notes.example_ru);
+                            });
                             find = ui
                                 .add_sized([182., 44.], egui::Button::new("Find examples"))
                                 .clicked();
@@ -1311,7 +1563,10 @@ impl App {
                     .add_sized([ui.available_width(), 50.], design::primary("Save changes"))
                     .clicked()
                 {
-                    self.lib.save(&self.edit)?;
+                    let tx = self.lib.db.unchecked_transaction()?;
+                    let id = self.lib.save_in(&tx, &self.edit)?;
+                    problem::save(&tx, &id, &self.notes)?;
+                    tx.commit()?;
                     let enriched = self.lib.enrich();
                     self.reload()?;
                     self.page = Page::Words;
@@ -1367,6 +1622,14 @@ impl eframe::App for App {
         }
     }
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+        self.clock.tick(ui.ctx());
+        let before = self.page;
+        // The Android back button (and the browser-style key) goes back a page.
+        if !self.history.is_empty()
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::BrowserBack))
+        {
+            self.go_back();
+        }
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_secs(1));
         #[cfg(target_os = "android")]
@@ -1386,19 +1649,24 @@ impl eframe::App for App {
                 }
             });
         #[cfg(target_os = "android")]
-        if let Some((word, meaning)) = word_hover::show_tapped(ui.ctx(), &self.lib) {
-            if let Err(err) = self.add_hovered(&word, &meaning) {
-                self.msg = err.to_string();
-            }
-            ui.ctx().request_repaint();
-        }
+        let pick = word_hover::show_tapped(ui.ctx(), &self.lib);
         #[cfg(not(target_os = "android"))]
-        if let Some((word, meaning)) = word_hover::show_pinned(ui.ctx(), &self.lib) {
-            if let Err(err) = self.add_hovered(&word, &meaning) {
+        let pick = word_hover::show_pinned(ui.ctx(), &self.lib);
+        if let Some(pick) = pick {
+            if let Err(err) = self.apply_pick(&pick) {
                 self.msg = err.to_string();
             }
             ui.ctx().request_repaint();
         }
+        tense_guide::show(ui.ctx());
+        if self.page != before && !self.going_back {
+            self.history.retain(|p| *p != self.page);
+            self.history.push(before);
+            if self.history.len() > 30 {
+                self.history.remove(0);
+            }
+        }
+        self.going_back = false;
     }
 }
 #[cfg(not(target_os = "android"))]
@@ -1421,8 +1689,15 @@ fn run_app(#[cfg(target_os = "android")] activity: android_activity::AndroidApp)
     let mut app = App {
         discovery: Default::default(),
         statistics: Default::default(),
+        wordbook: {
+            let mut view = wordbook::View::default();
+            view.settle();
+            view
+        },
         coverage: Default::default(),
-        answer_started: std::time::Instant::now(),
+        clock: Default::default(),
+        history: Vec::new(),
+        going_back: false,
         reverse: lib.db.query_row(
             "SELECT reverse FROM presentation_settings WHERE id=1",
             [],
@@ -1432,6 +1707,7 @@ fn run_app(#[cfg(target_os = "android")] activity: android_activity::AndroidApp)
         syncing: None,
         sync_status: String::new(),
         show_sync_result: false,
+        undo_grace: std::time::Instant::now(),
         sync_due: std::time::Instant::now(),
         sync_changes: 0,
         synced_once: false,
@@ -1448,9 +1724,11 @@ fn run_app(#[cfg(target_os = "android")] activity: android_activity::AndroidApp)
         reveal: false,
         hint: false,
         msg: String::new(),
+        notes: Default::default(),
         edit: Entry::default(),
         options: vec![],
         lookup: String::new(),
+        study_first: false,
         manual_meaning: String::new(),
         manual_en: String::new(),
         manual_ru: String::new(),
@@ -1458,6 +1736,8 @@ fn run_app(#[cfg(target_os = "android")] activity: android_activity::AndroidApp)
         meanings: vec![],
         filter: String::new(),
         band: 0,
+        replay: Default::default(),
+        replay_filter: learning::RepeatFilter::All,
         active: String::new(),
         day: library::study_day(Utc::now()),
         limit: 50,

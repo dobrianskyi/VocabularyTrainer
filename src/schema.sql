@@ -6,6 +6,11 @@ CREATE TABLE IF NOT EXISTS cards(
                 UNIQUE(word,meaning));
 CREATE TABLE IF NOT EXISTS contexts(card TEXT REFERENCES cards, sentence TEXT,
                 PRIMARY KEY(card,sentence));
+-- Device-local leech aids; intentionally excluded from the sync format.
+CREATE TABLE IF NOT EXISTS problem_notes(
+    card TEXT PRIMARY KEY, example_en TEXT NOT NULL DEFAULT '',
+    example_ru TEXT NOT NULL DEFAULT '', association TEXT NOT NULL DEFAULT ''
+);
 CREATE TABLE IF NOT EXISTS reviews(id TEXT PRIMARY KEY, card TEXT REFERENCES cards,
                 rating TEXT NOT NULL, reviewed INTEGER NOT NULL, due INTEGER NOT NULL, log TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS lesson_examples(
@@ -16,7 +21,8 @@ CREATE TABLE IF NOT EXISTS video_translations(
 CREATE TABLE IF NOT EXISTS study_settings (
     id INTEGER PRIMARY KEY CHECK(id=1), daily_limit INTEGER NOT NULL CHECK(daily_limit BETWEEN 1 AND 9999),
     daily_bonus INTEGER NOT NULL DEFAULT 0, new_bonus INTEGER NOT NULL DEFAULT 0,
-    bonus_day TEXT NOT NULL DEFAULT '');
+    bonus_day TEXT NOT NULL DEFAULT '',
+    learn_ahead INTEGER NOT NULL DEFAULT 0 CHECK(learn_ahead IN (0,120,300,1200)));
 INSERT OR IGNORE INTO study_settings(id,daily_limit) VALUES(1,200);
 CREATE INDEX IF NOT EXISTS reviews_by_date ON reviews(reviewed);
 CREATE TABLE IF NOT EXISTS dictionary_entries (
@@ -36,7 +42,7 @@ CREATE TABLE IF NOT EXISTS grammar_skill (
 );
 CREATE TABLE IF NOT EXISTS presentation_settings (
     id INTEGER PRIMARY KEY CHECK(id=1), reverse INTEGER NOT NULL DEFAULT 0,
-    frequency_goal INTEGER NOT NULL DEFAULT 1000 CHECK(frequency_goal IN (1000,2000,3000,4000,5000,6000,7000,8000,9000,10000))
+    frequency_goal INTEGER NOT NULL DEFAULT 1000 CHECK(frequency_goal IN (1000,2000,3000,4000,5000,6000,7000,8000,9000,10000,11000,12000,13000,14000,15000,16000,17000,18000,19000,20000))
 );
 INSERT OR IGNORE INTO presentation_settings(id) VALUES(1);
 
@@ -50,7 +56,7 @@ CREATE TABLE IF NOT EXISTS grammar_reviews (
 );
 CREATE TABLE IF NOT EXISTS discovery_answers (
     word TEXT NOT NULL, reverse INTEGER NOT NULL CHECK(reverse IN (0,1)),
-    learn INTEGER NOT NULL CHECK(learn IN (0,1)), rank INTEGER NOT NULL CHECK(rank BETWEEN 1 AND 11000),
+    learn INTEGER NOT NULL CHECK(learn IN (0,1)), rank INTEGER NOT NULL CHECK(rank BETWEEN 1 AND 20000),
     checked_at INTEGER NOT NULL, PRIMARY KEY(word, reverse)
 );
 -- Device-local spot checks of "I know it" answers (not synchronized): the
@@ -107,3 +113,15 @@ CREATE VIEW IF NOT EXISTS study_cards AS
 CREATE VIEW IF NOT EXISTS active_round_plan AS
     SELECT p.rowid AS seq,p.* FROM round_plan p JOIN presentation_settings s ON s.reverse=0 UNION ALL
     SELECT p.rowid,p.* FROM reverse_round_plan p JOIN presentation_settings s ON s.reverse=1;
+-- Recent mix of sentence types shown on word cards (local to this device):
+-- decaying counts that let the next card bring the type seen least lately.
+CREATE TABLE IF NOT EXISTS example_mix (
+    kind TEXT PRIMARY KEY CHECK(kind IN ('statement','negative','question')),
+    weight REAL NOT NULL DEFAULT 0
+);
+-- How many times each card moved to another example (local): it walks the
+-- examples of the chosen sentence type in turn.
+CREATE TABLE IF NOT EXISTS example_turns (
+    card TEXT PRIMARY KEY,
+    turn INTEGER NOT NULL DEFAULT 0
+);

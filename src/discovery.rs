@@ -10,10 +10,10 @@ use rusqlite::{OptionalExtension, params};
 use std::collections::HashSet;
 
 
-/// Discover moves on to the next band of 1000 after this many answered words
+/// Discover moves on to the next band (level) after this many answered words
 /// in a band; the user can keep sampling a band for a narrower estimate.
 pub(crate) const BAND_SAMPLE: usize = 50;
-pub(crate) const BANDS: usize = 11;
+pub(crate) const BANDS: usize = crate::study::BAND_COUNT;
 
 /// FNV-1a 64: a stable pseudo-random key, identical on every device and version.
 pub(crate) fn sample_key(word: &str) -> u64 {
@@ -32,8 +32,8 @@ pub(crate) fn band_order(band: usize) -> &'static [(&'static str, u32)] {
                 let mut words: Vec<_> = crate::coverage::frequency()
                     .lines()
                     .enumerate()
-                    .skip(band * 1000)
-                    .take(1000)
+                    .skip(crate::study::band_range(band).start)
+                    .take(crate::study::band_range(band).len())
                     .filter(|(_, w)| !crate::coverage::is_excluded(w))
                     .map(|(i, w)| (w, (i + 1) as u32))
                     .collect();
@@ -143,7 +143,7 @@ fn entry(lib: &Library, word: &str, rank: u32, knowledge: &WordKnowledge) -> Res
             en: en.clone(), ru: ru.clone(), credit: credit.into(), rank: Some(rank),
             examples: rows.iter().filter(|row| &row.0 == pos && &row.1 == meaning)
                 .map(|row| (row.2.clone(), row.3.clone(), credit.into())).collect(),
-            pronunciation: lib.ipa.get(word).cloned().unwrap_or_default(),
+            pronunciation: lib.ipa.get(word).unwrap_or_default(),
             ..Default::default()
         });
     }
@@ -156,7 +156,7 @@ fn entry(lib: &Library, word: &str, rank: u32, knowledge: &WordKnowledge) -> Res
     let mut result = Entry {
         word: word.into(),
         rank: Some(rank),
-        pronunciation: lib.ipa.get(word).cloned().unwrap_or_default(),
+        pronunciation: lib.ipa.get(word).unwrap_or_default(),
         credit: "VocabularyTrainer · dictionary word pair".into(),
         ..Default::default()
     };
@@ -718,20 +718,17 @@ fn totals(lib: &Library) -> Result<(u32, u32, u32)> {
 
 pub fn statistics(ui: &mut Ui, lib: &Library) -> Result<()> {
     let (tested, known, learn) = totals(lib)?;
-    let mut bands = [[(0u32, 0u32); 2]; 11];
-    let mut query = lib.db.prepare(
-        "SELECT (rank-1)/1000,reverse,count(*),sum(learn) FROM discovery_answers GROUP BY 1,2",
-    )?;
+    let mut bands = [[(0u32, 0u32); 2]; BANDS];
+    let mut query = lib.db.prepare("SELECT rank,reverse,learn FROM discovery_answers")?;
     for row in query.query_map([], |r| {
-        Ok((
-            r.get::<_, u32>(0)?,
-            r.get::<_, u32>(1)?,
-            r.get::<_, u32>(2)?,
-            r.get::<_, u32>(3)?,
-        ))
+        Ok((r.get::<_, u32>(0)?, r.get::<_, bool>(1)? as usize, r.get::<_, bool>(2)?))
     })? {
-        let (band, direction, total, learning) = row?;
-        bands[band as usize][direction as usize] = (total - learning, learning);
+        let (rank, direction, learning) = row?;
+        let band = study::band_index(Some(rank));
+        if band < BANDS {
+            let cell = &mut bands[band][direction];
+            if learning { cell.1 += 1 } else { cell.0 += 1 }
+        }
     }
     ui.heading("Unique words");
     ui.weak("A word marked for learning in either direction belongs to To study. Direction-specific results are shown below.");
@@ -894,7 +891,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("vt-discovery-{}", std::process::id()));
         let lib = Library::open(&dir)?;
         let original = next(&lib, false)?.unwrap();
-        assert!(original.rank.unwrap() <= 1000);
+        assert!(original.rank.unwrap() as usize <= study::band_range(0).end);
         assert!(!original.pronunciation.is_empty() || lib.ipa.contains_key(&original.word));
         assert!(!original.credit.is_empty());
         record(&lib, &original, false, false)?;
@@ -912,13 +909,13 @@ mod tests {
         assert_eq!((cards[0].views, cards[0].reviews), (0, 0));
         assert_ne!(next(&lib, true)?.unwrap().word, original.word);
         let tx = lib.db.unchecked_transaction()?;
-        for band in 0..11 {
+        for band in 0..BANDS {
             let candidate = next(&lib, false)?.unwrap();
             assert_eq!(study::band_index(candidate.rank), band);
             for word in crate::coverage::frequency()
                 .lines()
-                .skip(1000 * band)
-                .take(1000)
+                .skip(study::band_range(band).start)
+                .take(study::band_range(band).len())
             {
                 tx.execute(
                     "INSERT OR IGNORE INTO discovery_answers VALUES(?,0,0,?,1)",
@@ -942,7 +939,7 @@ mod coverage_tests {
         let root = std::env::temp_dir().join(format!("vt-all-frequency-{}", std::process::id()));
         let lib = Library::open(&root)?;
         let knowledge = WordKnowledge::load(&lib.db)?;
-        let mut bands = [0; 11];
+        let mut bands = [0; BANDS];
         let mut no_definition = 0;
         for (i, word) in crate::coverage::frequency().lines().enumerate() {
             let e = entry(&lib, word, (i + 1) as u32, &knowledge)?;
@@ -953,13 +950,12 @@ mod coverage_tests {
             } else {
                 assert!(!e.en.is_empty() && !e.ru.is_empty(), "{word}");
             }
-            bands[i / 1000] += 1;
+            bands[study::band_index(Some((i + 1) as u32))] += 1;
         }
-        assert_eq!(&bands[..10], &[1000; 10]);
-        assert_eq!(bands[10], 99);
-        eprintln!("Full frequency prompts: 10099; missing offline definitions: {no_definition}");
+        assert!((0..BANDS).all(|b| bands[b] == study::band_range(b).len()));
+        eprintln!("Full frequency prompts: 20000; missing offline definitions: {no_definition}");
         // Some words have no offline translation and remain explicitly pending.
-        assert!(no_definition < 10099);
+        assert!(no_definition < 20000);
         // Previously omitted function words now have correct dedicated prompts.
         let the = entry(&lib, "the", 3, &knowledge)?;
         assert_eq!(the.pos, "article");
@@ -979,7 +975,7 @@ mod coverage_tests {
         let tx = lib.db.unchecked_transaction()?;
         for (i, word) in crate::coverage::frequency()
             .lines()
-            .take(1000)
+            .take(study::band_range(0).len())
             .enumerate()
             .filter(|(_, w)| *w != first.word)
         {
@@ -994,9 +990,9 @@ mod coverage_tests {
         record(&lib, &first, false, false)?;
         let following = next(&lib, false)?.unwrap();
         assert_eq!(following.word, band_order(1)[0].0);
-        assert!(following.rank.unwrap() > 1000);
+        assert!(following.rank.unwrap() as usize > study::band_range(0).end);
         let p = crate::coverage::Profile::load(&lib.db, Utc::now())?;
-        assert_eq!(p.bands[0].covered(), 1000);
+        assert_eq!(p.bands[0].covered(), study::band_range(0).len());
         assert_eq!(p.bands[1].covered(), 0);
         assert_eq!(next(&lib, true)?.unwrap().rank, first.rank); // independent reverse self-assessment
         drop(lib);
@@ -1049,8 +1045,8 @@ mod coverage_tests {
             let expected: Vec<_> = crate::coverage::frequency()
                 .lines()
                 .enumerate()
-                .skip(band * 1000)
-                .take(1000)
+                .skip(study::band_range(band).start)
+                .take(study::band_range(band).len())
                 .filter(|(_, w)| !crate::coverage::is_excluded(w))
                 .map(|(i, _)| (i + 1) as u32)
                 .collect();

@@ -55,13 +55,18 @@ pub fn stats_table(ui: &mut Ui, id: &str, rows: &[(&str, String)]) {
 /// glyphs). `direction` is -1 for back, 1 for forward.
 pub fn arrow_button(ui: &mut Ui, direction: i8, tooltip: &str, enabled: bool) -> egui::Response {
     let response = ui
-        .add_enabled(enabled, egui::Button::new("").min_size(egui::vec2(36., 30.)))
+        .add_enabled(
+            enabled,
+            egui::Button::new("").min_size(egui::vec2(36., 30.)),
+        )
         .on_hover_text(tooltip);
     let center = response.rect.center();
     let dx = direction as f32;
     let stroke = egui::Stroke::new(1.8, ui.style().interact(&response).fg_stroke.color);
-    ui.painter()
-        .line_segment([center - egui::vec2(7., 0.), center + egui::vec2(7., 0.)], stroke);
+    ui.painter().line_segment(
+        [center - egui::vec2(7., 0.), center + egui::vec2(7., 0.)],
+        stroke,
+    );
     ui.painter().line(
         vec![
             center + egui::vec2(dx * 2., -5.),
@@ -83,33 +88,7 @@ pub fn primary(text: &str) -> egui::Button<'_> {
     .corner_radius(10)
 }
 pub fn rating_buttons(ui: &mut Ui) -> Option<crate::library::Rating> {
-    use crate::library::Rating;
-    let mut selected = None;
-    ui.columns(4, |cols| {
-        for (ui, (label, rating)) in cols.iter_mut().zip([
-            ("Again", Rating::Again),
-            ("Hard", Rating::Hard),
-            ("Good", Rating::Good),
-            ("Easy", Rating::Easy),
-        ]) {
-            if ui
-                .add_sized(
-                    [ui.available_width(), 52.],
-                    egui::Button::new(RichText::new(label).size(19.)),
-                )
-                .on_hover_text(match rating {
-                    Rating::Again => "Не вспомнил или ответил неправильно",
-                    Rating::Hard => "Ответил правильно, но с большим трудом",
-                    Rating::Good => "Ответил правильно с обычным усилием",
-                    Rating::Easy => "Ответил правильно сразу, без усилий",
-                })
-                .clicked()
-            {
-                selected = Some(rating);
-            }
-        }
-    });
-    selected
+    rating_buttons_intervals(ui, &[])
 }
 
 /// Short interval labels for the rating buttons: now, 5m, 3h, 2d, 3w.
@@ -117,6 +96,9 @@ pub fn interval_text(mut secs: i64) -> String {
     secs = secs.max(0);
     if secs < 60 {
         return "now".into();
+    }
+    if secs < 3600 && secs % 60 != 0 {
+        return format!("{}:{:02}", secs / 60, secs % 60);
     }
     let minute = (secs as f64 / 60.0).round() as i64;
     if minute < 90 {
@@ -141,24 +123,38 @@ pub fn interval_text(mut secs: i64) -> String {
     one(day as f64 / 365.0, "y")
 }
 
-/// Rating buttons with the predicted interval on the first line and a
-/// Russian anchor on the second, so every grade is a deliberate choice.
+/// Keep four equal columns; stack the interval below the grade on narrow screens.
 pub fn rating_buttons_intervals(
     ui: &mut Ui,
     items: &[(crate::library::Rating, String)],
 ) -> Option<crate::library::Rating> {
     use crate::library::Rating;
-    let ordered: Vec<_> = [Rating::Again, Rating::Hard, Rating::Good, Rating::Easy]
-        .into_iter()
-        .filter_map(|rating| items.iter().find(|(r, _)| *r == rating))
-        .collect();
     let mut selected = None;
-    ui.columns(ordered.len().max(1), |cols| {
-        for (ui, (rating, interval)) in cols.iter_mut().zip(ordered) {
+    let compact = ui.available_width() < 560.;
+    if compact {
+        ui.spacing_mut().item_spacing.x = 5.;
+    }
+    ui.columns(4, |cols| {
+        for (ui, rating) in
+            cols.iter_mut()
+                .zip([Rating::Again, Rating::Hard, Rating::Good, Rating::Easy])
+        {
+            let label = match items.iter().find(|(r, _)| *r == rating) {
+                Some((_, interval)) if compact => format!("{rating:?}\n{interval}"),
+                Some((_, interval)) => format!("{rating:?} · {interval}"),
+                None => format!("{rating:?}"),
+            };
+            ui.spacing_mut().button_padding = egui::vec2(2., 3.);
+            let width = ui.available_width();
+            let size = if compact {
+                (width / 4.).clamp(11., 16.)
+            } else {
+                18.
+            };
             if ui
                 .add_sized(
-                    [ui.available_width(), 52.],
-                    egui::Button::new(RichText::new(format!("{rating:?} · {interval}")).size(18.)),
+                    [width, 52.],
+                    egui::Button::new(RichText::new(label).size(size)).wrap(),
                 )
                 .on_hover_text(match rating {
                     Rating::Again => "Не вспомнил или ответил неправильно",
@@ -168,7 +164,7 @@ pub fn rating_buttons_intervals(
                 })
                 .clicked()
             {
-                selected = Some(*rating);
+                selected = Some(rating);
             }
         }
     });

@@ -1,4 +1,5 @@
 use crate::library::{Library, normalize};
+pub use crate::wordbook::Pick;
 use crate::study::{BANDS, band_badge, band_index, english_job, english_words};
 use eframe::egui::{self, Align, RichText, Ui};
 use std::{ops::Range, sync::Arc};
@@ -22,7 +23,17 @@ impl WordCard {
         let spoken = normalize(&text[word.clone()]);
         let parts = lib.lexicon.part_spans(text);
         let tag = parts.iter().find(|(r, _)| r.contains(&word.start));
-        let preferred = tag.filter(|(r, _)| *r == word).map(|(_, pos)| *pos);
+        // Keep the expression preview, but resolve its first word in its own
+        // context too: in “she goes home”, go is a verb, not the noun go.
+        let preferred = match tag {
+            Some((r, pos)) if *r == word => Some(*pos),
+            Some((r, _)) if r.start == word.start => lib
+                .lexicon
+                .part_spans(&text[..word.end])
+                .into_iter()
+                .find_map(|(r, pos)| (r == word).then_some(pos)),
+            _ => None,
+        };
         let head = lib
             .lexicon
             .pos_lemma(&spoken, preferred)
@@ -32,12 +43,12 @@ impl WordCard {
         senses.sort_by_key(|sense| Some(sense.pos.as_str()) != preferred);
         let dictionary_ipa = senses
             .first()
-            .map(|s| s.ipa.as_str())
+            .map(|s| s.ipa.clone())
             .filter(|s| !s.is_empty());
-        let ipa = if spoken == head { dictionary_ipa } else { None }
-            .or_else(|| lib.ipa.get(&spoken).map(String::as_str))
+        let ipa = if spoken == head { dictionary_ipa.clone() } else { None }
+            .or_else(|| lib.ipa.get(&spoken))
             .or(dictionary_ipa)
-            .map(|ipa| lib.reading(&spoken, ipa))
+            .map(|ipa| lib.reading(&spoken, &ipa))
             .map(|(ipa, russian)| match russian {
                 Some(russian) => format!("{ipa} · {russian}"),
                 None => ipa,
@@ -103,60 +114,26 @@ impl WordCard {
         lib: &Library,
         spoken: &str,
         actions: bool,
-    ) -> Option<(String, String)> {
+    ) -> Option<Pick> {
         let mut pick = None;
-        // A small gold star drawn with the painter, so it never depends on a
-        // font glyph. Filled when the sense is already in study, outline
-        // otherwise.
-        let star_button = |ui: &mut Ui, saved: bool| {
-            let (rect, response) =
-                ui.allocate_exact_size(egui::vec2(30., 30.), egui::Sense::click());
-            if response.hovered() {
-                ui.painter()
-                    .rect_filled(rect, 8., ui.visuals().widgets.hovered.bg_fill);
-            }
-            let center = rect.center();
-            let mut points = Vec::with_capacity(10);
-            for i in 0..10 {
-                let radius = if i % 2 == 0 { 10. } else { 4.4 };
-                let angle = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.;
-                points.push(center + egui::vec2(angle.cos() * radius, angle.sin() * radius));
-            }
-            let gold = egui::Color32::from_rgb(232, 185, 62);
-            let painter = ui.painter();
-            if saved {
-                // A star is concave, so fill it as a fan of convex triangles.
-                for i in 0..10 {
-                    painter.add(egui::Shape::convex_polygon(
-                        vec![center, points[i], points[(i + 1) % 10]],
-                        gold,
-                        egui::Stroke::NONE,
-                    ));
-                }
-                painter.add(egui::Shape::closed_line(
-                    points,
-                    egui::Stroke::new(1.5, egui::Color32::from_rgb(146, 110, 20)),
-                ));
-            } else {
-                painter.add(egui::Shape::closed_line(
-                    points,
-                    egui::Stroke::new(1.8, gold),
-                ));
-            }
-            response.on_hover_text(if saved { "Remove from study" } else { "Add to study" })
-        };
+        // The star adds or removes the sense; once added, Study first moves it
+        // to the front of the new-card queue.
         let mut star = |ui: &mut Ui, word: &str, meaning: &str| {
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                let saved: bool = lib
+                let priority: Option<i8> = lib
                     .db
                     .query_row(
-                        "SELECT EXISTS(SELECT 1 FROM cards WHERE word=? AND meaning=? AND priority>=0)",
+                        "SELECT priority FROM cards WHERE word=? AND meaning=?",
                         rusqlite::params![normalize(word), normalize(meaning)],
                         |r| r.get(0),
                     )
-                    .unwrap_or(false);
+                    .ok();
+                let saved = priority.is_some_and(|p| p >= 0);
                 if star_button(ui, saved).clicked() {
-                    pick = Some((word.to_owned(), meaning.to_owned()));
+                    pick = Some(Pick { word: word.to_owned(), meaning: meaning.to_owned(), first: false });
+                }
+                if saved && first_button(ui, priority == Some(1)).clicked() {
+                    pick = Some(Pick { word: word.to_owned(), meaning: meaning.to_owned(), first: true });
                 }
             });
         };
@@ -235,6 +212,77 @@ impl WordCard {
             });
         pick
     }
+}
+
+/// A small gold star drawn with the painter, so it never depends on a font
+/// glyph. Filled when the sense is already in study, outline otherwise.
+pub(crate) fn star_button(ui: &mut Ui, saved: bool) -> egui::Response {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(30., 30.), egui::Sense::click());
+    if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, 8., ui.visuals().widgets.hovered.bg_fill);
+    }
+    let center = rect.center();
+    let mut points = Vec::with_capacity(10);
+    for i in 0..10 {
+        let radius = if i % 2 == 0 { 10. } else { 4.4 };
+        let angle = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.;
+        points.push(center + egui::vec2(angle.cos() * radius, angle.sin() * radius));
+    }
+    let gold = egui::Color32::from_rgb(232, 185, 62);
+    let painter = ui.painter();
+    if saved {
+        // A star is concave, so fill it as a fan of convex triangles.
+        for i in 0..10 {
+            painter.add(egui::Shape::convex_polygon(
+                vec![center, points[i], points[(i + 1) % 10]],
+                gold,
+                egui::Stroke::NONE,
+            ));
+        }
+        painter.add(egui::Shape::closed_line(
+            points,
+            egui::Stroke::new(1.5, egui::Color32::from_rgb(146, 110, 20)),
+        ));
+    } else {
+        painter.add(egui::Shape::closed_line(
+            points,
+            egui::Stroke::new(1.8, gold),
+        ));
+    }
+    response.on_hover_text(if saved { "Remove from study" } else { "Add to study" })
+}
+
+/// The "study first" icon beside the star: a circle with 1, drawn with the
+/// painter. Filled when the sense is first in the new-card queue.
+pub(crate) fn first_button(ui: &mut Ui, first: bool) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(30., 30.), egui::Sense::click());
+    if response.hovered() {
+        ui.painter().rect_filled(rect, 8., ui.visuals().widgets.hovered.bg_fill);
+    }
+    let center = rect.center();
+    // The star's gold, so the two icons read as one control.
+    let accent = egui::Color32::from_rgb(232, 185, 62);
+    let painter = ui.painter();
+    if first {
+        painter.circle_filled(center, 10., accent);
+        painter.circle_stroke(center, 10., egui::Stroke::new(1.5, egui::Color32::from_rgb(146, 110, 20)));
+    } else {
+        painter.circle_stroke(center, 9.5, egui::Stroke::new(1.8, accent));
+    }
+    painter.text(
+        center + egui::vec2(0., 0.5),
+        egui::Align2::CENTER_CENTER,
+        "1",
+        egui::FontId::proportional(14.),
+        if first { egui::Color32::from_gray(20) } else { accent },
+    );
+    response.on_hover_text(if first {
+        "First in the new-card queue — tap to return it to the normal queue"
+    } else {
+        "Study first — put it at the front of the new-card queue"
+    })
 }
 
 // The label paints this very galley, so word rectangles follow wrapping, font
@@ -331,7 +379,7 @@ fn pinned_id() -> egui::Id {
 // Desktop click pins the card into a modal dialog, where the stars work.
 // A word tapped inside the modal replaces the card, so examples drill down.
 #[cfg(not(target_os = "android"))]
-pub fn show_pinned(ctx: &egui::Context, lib: &Library) -> Option<(String, String)> {
+pub fn show_pinned(ctx: &egui::Context, lib: &Library) -> Option<Pick> {
     type Pinned = (String, Arc<WordCard>);
     let (spoken, card) = ctx.data(|d| d.get_temp::<Pinned>(pinned_id()))?;
     let dialog = egui::Modal::new(egui::Id::unique("pinned-dictionary")).show(ctx, |ui| {
@@ -357,7 +405,7 @@ fn tapped_id() -> egui::Id {
 }
 
 #[cfg(target_os = "android")]
-pub fn show_tapped(ctx: &egui::Context, lib: &Library) -> Option<(String, String)> {
+pub fn show_tapped(ctx: &egui::Context, lib: &Library) -> Option<Pick> {
     type Tapped = (String, Arc<WordCard>);
     let (spoken, card) = ctx.data(|d| d.get_temp::<Tapped>(tapped_id()))?;
     let dialog = egui::Modal::new(egui::Id::unique("touch-dictionary")).show(ctx, |ui| {
@@ -390,7 +438,7 @@ mod tests {
         assert!(!card.definitions.is_empty());
         let ctx = egui::Context::default();
         for actions in [false, true] {
-            let mut pick = Some(("sentinel".to_owned(), "sentinel".to_owned()));
+            let mut pick = Some(Pick { word: "sentinel".into(), meaning: "sentinel".into(), first: false });
             let mut out = ctx.run_ui(Default::default(), |ui| {
                 pick = card.show(ui, &lib, "avoid", actions);
             });
@@ -400,12 +448,67 @@ mod tests {
         }
         // A pinned card opens the desktop modal with the same actions UI.
         ctx.data_mut(|d| d.insert_temp(pinned_id(), ("avoid".to_owned(), Arc::new(card))));
-        let mut modal_pick = Some(("sentinel".to_owned(), "sentinel".to_owned()));
+        let mut modal_pick = Some(Pick { word: "sentinel".into(), meaning: "sentinel".into(), first: false });
         let mut out = ctx.run_ui(Default::default(), |ui| {
             modal_pick = show_pinned(ui.ctx(), &lib);
         });
         out.textures_delta.clear();
         assert!(modal_pick.is_none());
+        drop(lib);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+    #[test]
+    fn inflections_resolve_in_search_highlighting_and_word_cards() -> anyhow::Result<()> {
+        let root = std::env::temp_dir().join(format!("vt-forms-{}", std::process::id()));
+        let lib = Library::open(&root)?;
+        for (text, form, base, part) in [
+            ("She goes home.", "goes", "go", "verb"),
+            ("She sleeps well.", "sleeps", "sleep", "verb"),
+            ("She is sleeping.", "sleeping", "sleep", "verb"),
+            ("He studies English.", "studies", "study", "verb"),
+            ("The dog runs.", "runs", "run", "verb"),
+            ("She leaves early.", "leaves", "leave", "verb"),
+            ("The leaves fell.", "leaves", "leaf", "noun"),
+            ("She lives here.", "lives", "live", "verb"),
+            ("Many lives changed.", "lives", "life", "noun"),
+            ("I saw it.", "saw", "see", "verb"),
+            ("A saw.", "saw", "saw", "noun"),
+            ("She stopped.", "stopped", "stop", "verb"),
+            ("He tried.", "tried", "try", "verb"),
+            ("She is making tea.", "making", "make", "verb"),
+            ("She went home.", "went", "go", "verb"),
+            ("Two books.", "books", "book", "noun"),
+            ("The boxes.", "boxes", "box", "noun"),
+            ("The babies.", "babies", "baby", "noun"),
+            ("The children.", "children", "child", "noun"),
+            ("The mice.", "mice", "mouse", "noun"),
+            ("The cats sleep.", "sleep", "sleep", "verb"),
+            ("The cats sleep.", "cats", "cat", "noun"),
+            ("The watches.", "watches", "watch", "noun"),
+            ("She watches TV.", "watches", "watch", "verb"),
+            ("He ran.", "ran", "run", "verb"),
+            ("She is running.", "running", "run", "verb"),
+            ("The news.", "news", "news", "noun"),
+        ] {
+            let start = text.find(form).unwrap();
+            let range = start..start + form.len();
+            assert_eq!(
+                lib.lexicon.span(text, base, false),
+                Some(range.clone()),
+                "{text}"
+            );
+            assert!(
+                lib.lexicon
+                    .lookup(form)
+                    .iter()
+                    .any(|(w, _, p)| w == base && p == part),
+                "{text}"
+            );
+            let card = WordCard::lookup(&lib, text, range);
+            assert_eq!(card.head, base, "{text}");
+            assert_eq!(card.definitions[0].part, part, "{text}");
+        }
         drop(lib);
         std::fs::remove_dir_all(root)?;
         Ok(())
@@ -419,8 +522,8 @@ mod tests {
         assert_eq!(past.head, "try");
         assert_eq!(past.definitions[0].part, "verb");
         // IPA with the Russian-letter reading of the same IPA.
-        assert_eq!(past.ipa.as_deref(), Some(lib.ipa["tried"].as_str()));
-        assert!(lib.ipa["tried"].contains(" · "));
+        assert_eq!(past.ipa, lib.ipa.get("tried"));
+        assert!(lib.ipa.get("tried").unwrap().contains(" · "));
         assert!(
             past.definitions[0]
                 .examples

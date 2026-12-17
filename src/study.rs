@@ -22,24 +22,62 @@ pub fn fonts(ctx: &egui::Context) {
         .insert(FontFamily::Name("IPA".into()), vec!["phonetics".into()]);
     ctx.set_fonts(fonts);
 }
-pub const BANDS: [(&str, Color32); 12] = [
-    ("1–1,000", Color32::from_rgb(116, 239, 145)),
-    ("1,001–2,000", Color32::from_rgb(100, 218, 255)),
-    ("2,001–3,000", Color32::from_rgb(255, 223, 107)),
-    ("3,001–4,000", Color32::from_rgb(255, 163, 103)),
-    ("4,001–5,000", Color32::from_rgb(211, 160, 255)),
-    ("5,001–6,000", Color32::from_rgb(255, 146, 180)),
-    ("6,001–7,000", Color32::from_rgb(116, 239, 145)),
-    ("7,001–8,000", Color32::from_rgb(100, 218, 255)),
-    ("8,001–9,000", Color32::from_rgb(255, 223, 107)),
-    ("9,001–10,000", Color32::from_rgb(255, 163, 103)),
-    ("10,001–11,000", Color32::from_rgb(211, 160, 255)),
+/// Bands of the word list: the Oxford levels A1–C1, then C2 and rarer words in
+/// 13 equal parts of about 1,000, then words outside the list.
+pub const LEVEL_BANDS: usize = 5;
+pub const C2_PARTS: usize = 13;
+pub const BAND_COUNT: usize = LEVEL_BANDS + C2_PARTS;
+pub const BANDS: [(&str, Color32); BAND_COUNT + 1] = [
+    ("A1", Color32::from_rgb(116, 239, 145)),
+    ("A2", Color32::from_rgb(100, 218, 255)),
+    ("B1", Color32::from_rgb(255, 223, 107)),
+    ("B2", Color32::from_rgb(255, 163, 103)),
+    ("C1", Color32::from_rgb(211, 160, 255)),
+    ("C2 · 1", Color32::from_rgb(255, 146, 180)),
+    ("C2 · 2", Color32::from_rgb(116, 239, 145)),
+    ("C2 · 3", Color32::from_rgb(100, 218, 255)),
+    ("C2 · 4", Color32::from_rgb(255, 223, 107)),
+    ("C2 · 5", Color32::from_rgb(255, 163, 103)),
+    ("C2 · 6", Color32::from_rgb(211, 160, 255)),
+    ("C2 · 7", Color32::from_rgb(255, 146, 180)),
+    ("C2 · 8", Color32::from_rgb(116, 239, 145)),
+    ("C2 · 9", Color32::from_rgb(100, 218, 255)),
+    ("C2 · 10", Color32::from_rgb(255, 223, 107)),
+    ("C2 · 11", Color32::from_rgb(255, 163, 103)),
+    ("C2 · 12", Color32::from_rgb(211, 160, 255)),
+    ("C2 · 13", Color32::from_rgb(255, 146, 180)),
     ("Outside the list", Color32::from_rgb(255, 146, 180)),
 ];
 
+/// List positions (0-based, end exclusive) where each band starts, plus the end.
+fn band_starts() -> &'static [usize; BAND_COUNT + 1] {
+    static STARTS: std::sync::OnceLock<[usize; BAND_COUNT + 1]> = std::sync::OnceLock::new();
+    STARTS.get_or_init(|| {
+        let levels: Vec<&str> = crate::dictionary::text("frequency_levels").lines().collect();
+        let mut starts = [levels.len(); BAND_COUNT + 1];
+        for (band, level) in ["a1", "a2", "b1", "b2", "c1"].iter().enumerate() {
+            starts[band] = levels.iter().position(|l| l == level).unwrap_or(levels.len());
+        }
+        let c2 = levels.iter().position(|l| *l == "c2").unwrap_or(levels.len());
+        for part in 0..=C2_PARTS {
+            starts[LEVEL_BANDS + part] = c2 + (levels.len() - c2) * part / C2_PARTS;
+        }
+        starts
+    })
+}
+/// The list positions of a band (0-based, end exclusive).
+pub fn band_range(band: usize) -> std::ops::Range<usize> {
+    let starts = band_starts();
+    if band >= BAND_COUNT {
+        return starts[BAND_COUNT]..starts[BAND_COUNT];
+    }
+    starts[band]..starts[band + 1]
+}
 pub fn band_index(rank: Option<u32>) -> usize {
-    rank.filter(|r| (1..=11000).contains(r))
-        .map_or(11, |r| ((r - 1) / 1000) as usize)
+    let starts = band_starts();
+    rank.map(|r| r as usize)
+        .filter(|r| (1..=starts[BAND_COUNT]).contains(r))
+        .map_or(BAND_COUNT, |r| starts[1..].iter().position(|&end| r <= end).unwrap_or(BAND_COUNT))
 }
 pub fn part_color(pos: &str) -> Option<Color32> {
     match pos {
@@ -217,6 +255,8 @@ pub fn card(
     swap: Option<&mut i8>,
 ) {
     let color = BANDS[band_index(e.rank)].1;
+    // A tense example carries its own meaning form (приготовил for готовить) and a note.
+    let tense = lib.tense_note(&e.word, &e.en);
     let dark = ui.visuals().dark_mode;
     let face = egui::Frame::new().corner_radius(12.).inner_margin(18);
     let prompt_fill = if dark {
@@ -240,16 +280,18 @@ pub fn card(
             ui.label(&e.meaning);
             return;
         }
-        if !e.word.is_empty() && !e.meaning.is_empty()
+        if !e.word.is_empty()
+            && !e.meaning.is_empty()
             && crate::library::normalize(&e.en) == crate::library::normalize(&e.word)
             && crate::library::normalize(&e.ru) == crate::library::normalize(&e.meaning)
         {
             ui.weak("Для этого значения пока нет примера.");
         }
+        let ru_meaning = tense.as_ref().map_or(&e.meaning, |t| &t.meaning);
         let (prompt, target) = if reverse {
             (&e.en, &e.word)
         } else {
-            (&e.ru, &e.meaning)
+            (&e.ru, ru_meaning)
         };
         let span = lib.lexicon.span(prompt, target, !reverse);
         let fallback = span.is_none();
@@ -286,73 +328,92 @@ pub fn card(
             ui.set_width(ui.available_width());
             ui.label(RichText::new("Answer").size(16.).strong());
             ui.add_space(6.);
-            if reverse {
-                russian(
-                    ui,
-                    &e.ru,
-                    lib.lexicon.span(&e.ru, &e.meaning, true),
-                    25.,
-                    color,
-                );
-            } else if !e.en.is_empty() {
-                english(
-                    ui,
-                    lib,
-                    &e.en,
-                    25.,
-                    lib.lexicon.span(&e.en, &e.word, false),
-                    false,
-                );
+            // The answer sentence with the arrows that switch to another example.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                if let Some(swap) = swap {
+                    for (direction, tooltip) in [(1, "Next example"), (-1, "Previous example")] {
+                        let response = ui
+                            .add_sized([32., 32.], egui::Button::new(""))
+                            .on_hover_text(tooltip);
+                        let center = response.rect.center();
+                        let dx = direction as f32;
+                        let stroke = egui::Stroke::new(1.8, ui.style().interact(&response).fg_stroke.color);
+                        ui.painter().line_segment(
+                            [center - egui::vec2(7., 0.), center + egui::vec2(7., 0.)],
+                            stroke,
+                        );
+                        ui.painter().line(
+                            vec![
+                                center + egui::vec2(dx * 2., -5.),
+                                center + egui::vec2(dx * 7., 0.),
+                                center + egui::vec2(dx * 2., 5.),
+                            ],
+                            stroke,
+                        );
+                        if response.clicked() {
+                            *swap = direction;
+                        }
+                    }
+                }
+                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                    if reverse {
+                        russian(
+                            ui,
+                            &e.ru,
+                            lib.lexicon.span(&e.ru, tense.as_ref().map_or(&e.meaning, |t| &t.meaning), true),
+                            25.,
+                            color,
+                        );
+                    } else if !e.en.is_empty() {
+                        english(
+                            ui,
+                            lib,
+                            &e.en,
+                            25.,
+                            lib.lexicon.span(&e.en, &e.word, false),
+                            false,
+                        );
+                    }
+                });
+            });
+            if let Some(t) = &tense {
+                ui.add_space(4.);
+                let label = match crate::library::kind_label(&t.kind) {
+                    "" => crate::library::tense_name(&t.tense).to_owned(),
+                    kind => format!("{} · {kind}", crate::library::tense_name(&t.tense)),
+                };
+                crate::tense_guide::link(ui, &t.tense, &label, 14.);
+                ui.label(RichText::new(&t.why).size(14.).color(ui.visuals().weak_text_color()));
             }
             section(ui, "Dictionary", |ui| {
-                ui.columns(2, |cols| {
+                let heading = |ui: &mut Ui| {
                     let headword = egui::text::LayoutJob::simple_singleline(
                         e.word.clone(),
                         FontId::proportional(34.),
                         color,
                     );
-                    crate::word_hover::label(&mut cols[0], lib, headword);
-                    cols[1].with_layout(egui::Layout::top_down(egui::Align::RIGHT), |ui| {
-                        ui.horizontal(|ui| {
-                            if let Some(swap) = swap {
-                                for (direction, tooltip) in
-                                    [(1, "Next example"), (-1, "Previous example")]
-                                {
-                                    let response = ui
-                                        .add_sized([32., 32.], egui::Button::new(""))
-                                        .on_hover_text(tooltip);
-                                    let center = response.rect.center();
-                                    let dx = direction as f32;
-                                    let stroke = egui::Stroke::new(
-                                        1.8,
-                                        ui.style().interact(&response).fg_stroke.color,
-                                    );
-                                    ui.painter().line_segment(
-                                        [center - egui::vec2(7., 0.), center + egui::vec2(7., 0.)],
-                                        stroke,
-                                    );
-                                    ui.painter().line(
-                                        vec![
-                                            center + egui::vec2(dx * 2., -5.),
-                                            center + egui::vec2(dx * 7., 0.),
-                                            center + egui::vec2(dx * 2., 5.),
-                                        ],
-                                        stroke,
-                                    );
-                                    if response.clicked() {
-                                        *swap = direction;
-                                    }
-                                }
+                    crate::word_hover::label(ui, lib, headword);
+                };
+                // Pronunciation and the level badge on the headword's line.
+                let details = |ui: &mut Ui| {
+                    ui.with_layout(
+                        egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true),
+                        |ui| {
+                            let (level, level_color) = BANDS[band_index(e.rank)];
+                            band_badge(ui, level, level_color);
+                            if let Some(ipa) = Some(e.pronunciation.clone())
+                                .filter(|s| !s.is_empty())
+                                .or_else(|| lib.ipa.get(&e.word))
+                            {
+                                let (ipa, russian) = lib.reading(&e.word, &ipa);
+                                pronunciation(ui, &ipa, russian.as_deref(), 22.);
                             }
-                        });
-                        if let Some(ipa) = Some(&e.pronunciation)
-                            .filter(|s| !s.is_empty())
-                            .or_else(|| lib.ipa.get(&e.word))
-                        {
-                            let (ipa, russian) = lib.reading(&e.word, ipa);
-                            pronunciation(ui, &ipa, russian.as_deref(), 22.);
-                        }
-                    });
+                        },
+                    );
+                };
+                ui.horizontal_wrapped(|ui| {
+                    heading(ui);
+                    details(ui);
                 });
                 if !e.pos.is_empty() {
                     ui.small(match e.pos.as_str() {
@@ -377,6 +438,9 @@ pub fn card(
                     ui.label(RichText::new(ru).size(16.));
                 }
             });
+            if let Err(error) = crate::problem::revealed(ui, &lib.db, &e.id) {
+                ui.weak(error.to_string());
+            }
             if e.examples.iter().any(|(en, _, _)| en != &e.en) {
                 section(ui, "Examples", |ui| {
                     for (en, ru, _) in &e.examples {
@@ -461,8 +525,12 @@ pub fn statistics(ui: &mut Ui, lib: &Library, e: &Entry) {
 pub fn pronunciation(ui: &mut Ui, ipa: &str, russian: Option<&str>, size: f32) {
     let draw = |ui: &mut Ui| {
         if let Some(russian) = russian {
-            ui.label(RichText::new(russian).size(size * 0.8).color(ui.visuals().weak_text_color()))
-                .on_hover_text("Russian-letter reading");
+            ui.label(
+                RichText::new(russian)
+                    .size(size * 0.8)
+                    .color(ui.visuals().weak_text_color()),
+            )
+            .on_hover_text("Russian-letter reading");
             ui.weak("·");
         }
         ui.label(
@@ -476,7 +544,11 @@ pub fn pronunciation(ui: &mut Ui, ipa: &str, russian: Option<&str>, size: f32) {
     } else {
         // One line high, so a top-down parent does not centre it in all its free space.
         let line = egui::vec2(ui.available_width(), size * 1.5);
-        ui.allocate_ui_with_layout(line, egui::Layout::right_to_left(egui::Align::Center), draw);
+        ui.allocate_ui_with_layout(
+            line,
+            egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true),
+            draw,
+        );
     }
 }
 
@@ -506,7 +578,7 @@ mod tests {
             ("’m", 0, "verb"),
             ("going", 0, "expression"),
             ("sell", 0, "verb"),
-            ("bike", 1, "noun"),
+            ("bike", 0, "noun"),
             ("try", 0, "verb"),
             ("avoid", 1, "verb"),
         ] {
@@ -518,7 +590,7 @@ mod tests {
             );
         }
         assert!(format("avoid").italics);
-        assert_eq!(format("xyzzzy").color, BANDS[11].1);
+        assert_eq!(format("xyzzzy").color, BANDS[BAND_COUNT].1);
         assert_eq!(format("xyzzzy").underline, egui::Stroke::NONE);
         assert_eq!(format("…").color, visuals.strong_text_color());
         drop(lib);
@@ -526,4 +598,3 @@ mod tests {
         Ok(())
     }
 }
-

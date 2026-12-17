@@ -74,7 +74,7 @@ impl Snapshot {
             "Not a VocabularyTrainer library"
         );
         ensure!(
-            (1..=9).contains(&self.version),
+            (1..=10).contains(&self.version),
             "Unsupported sync format version {}",
             self.version
         );
@@ -140,7 +140,11 @@ impl Snapshot {
         }
         if self.version == 8 {
             for table in ["cards", "discovery_answers"] {
-                for row in self.tables.get_mut(table).context("Missing frequency table")? {
+                for row in self
+                    .tables
+                    .get_mut(table)
+                    .context("Missing frequency table")?
+                {
                     if let Some(word) = row.get("word").and_then(Value::as_str) {
                         let position = crate::coverage::frequency_position(word);
                         if let Some(rank) = position {
@@ -153,11 +157,21 @@ impl Snapshot {
             }
             self.version = 9;
         }
+        if self.version == 9 {
+            for row in self
+                .tables
+                .get_mut("study_settings")
+                .context("Missing study settings")?
+            {
+                row.entry("learn_ahead").or_insert(json!(0));
+            }
+            self.version = 10;
+        }
         Ok(self)
     }
     fn publication(mut self) -> Self {
-        // Older readers must not discard the selected vocabulary goal.
-        self.version = 9;
+        // Older readers must not discard the Learn Ahead setting.
+        self.version = 10;
         self
     }
 }
@@ -190,7 +204,9 @@ fn upgrade_schedules(tables: &mut Tables) -> Result<()> {
             let mut history: Vec<(i64, String, Rating, bool)> = vec![];
             for e in tables[log].iter().filter(|r| r.get(link) == Some(id)) {
                 history.push((
-                    field(e, "reviewed").as_i64().context("Invalid review time")?,
+                    field(e, "reviewed")
+                        .as_i64()
+                        .context("Invalid review time")?,
                     field(e, "id").as_str().unwrap_or_default().to_owned(),
                     rating(field(e, "rating"))?,
                     field(e, "log")
@@ -291,24 +307,37 @@ impl Table {
             if matches!(self.name, "reviews" | "reverse_reviews" | "grammar_reviews") {
                 rating(field(r, "rating"))?;
                 ensure!(
-                    serde_json::from_str::<Value>(field(r, "log").as_str().context("Invalid review log")?)?.is_object(),
+                    serde_json::from_str::<Value>(
+                        field(r, "log").as_str().context("Invalid review log")?
+                    )?
+                    .is_object(),
                     "Invalid review log"
                 );
             }
             if self.name == "discovery_answers" {
                 ensure!(
-                    !field(r, "word").as_str().unwrap_or_default().trim().is_empty()
+                    !field(r, "word")
+                        .as_str()
+                        .unwrap_or_default()
+                        .trim()
+                        .is_empty()
                         && matches!(field(r, "reverse").as_i64(), Some(0 | 1))
                         && matches!(field(r, "learn").as_i64(), Some(0 | 1))
-                        && matches!(field(r, "rank").as_i64(), Some(1..=11000)),
+                        && matches!(field(r, "rank").as_i64(), Some(1..=20000)),
                     "Invalid discovery decision"
+                );
+            }
+            if self.name == "study_settings" {
+                ensure!(
+                    matches!(field(r, "learn_ahead").as_i64(), Some(0 | 120 | 300 | 1200)),
+                    "Invalid Learn Ahead interval"
                 );
             }
             if self.name == "presentation_settings" {
                 ensure!(
                     matches!(
                         field(r, "frequency_goal").as_i64(),
-                        Some(1000 | 2000 | 3000 | 4000 | 5000 | 6000 | 7000 | 8000 | 9000 | 10000)
+                        Some(n) if n % 1000 == 0 && (1000..=20000).contains(&n)
                     ),
                     "Invalid frequency goal"
                 );
@@ -321,13 +350,17 @@ impl Table {
                 );
                 if field(r, "reviews") != 0 || !field(r, "schedule").is_null() {
                     serde_json::from_str::<Memory>(
-                        field(r, "schedule").as_str().context("Missing reverse schedule")?,
+                        field(r, "schedule")
+                            .as_str()
+                            .context("Missing reverse schedule")?,
                     )?;
                 }
             }
             if self.name == "grammar_schedule" {
                 serde_json::from_str::<Memory>(
-                    field(r, "schedule").as_str().context("Missing grammar schedule")?,
+                    field(r, "schedule")
+                        .as_str()
+                        .context("Missing grammar schedule")?,
                 )?;
             }
             if self.name == "fsrs_weights" {
@@ -338,7 +371,8 @@ impl Table {
                         && field(r, "reviews").as_i64().is_some(),
                     "Invalid weights row"
                 );
-                let weights: Vec<f32> = serde_json::from_str(field(r, "params").as_str().unwrap_or_default())?;
+                let weights: Vec<f32> =
+                    serde_json::from_str(field(r, "params").as_str().unwrap_or_default())?;
                 ensure!(fsrs::FSRS::new(&weights).is_ok(), "Invalid weights");
             }
         }
@@ -402,7 +436,7 @@ fn default_tables(schema: &[Table]) -> Tables {
     for (table, row) in [
         (
             "study_settings",
-            json!({"id":1,"daily_limit":200,"new_limit":15,"recall_goal":5,"daily_bonus":0,"new_bonus":0,"bonus_day":""}),
+            json!({"id":1,"daily_limit":200,"learn_ahead":0,"new_limit":15,"recall_goal":5,"daily_bonus":0,"new_bonus":0,"bonus_day":""}),
         ),
         (
             "presentation_settings",
@@ -442,7 +476,7 @@ fn same_published_tables(old: &Tables, incoming: &Tables) -> bool {
 }
 fn validate(s: &Snapshot, schema: &[Table]) -> Result<()> {
     ensure!(
-        s.format == "VocabularyTrainer" && s.version == 9,
+        s.format == "VocabularyTrainer" && s.version == 10,
         "Unsupported Android sync format"
     );
     ensure!(
@@ -583,7 +617,10 @@ fn merge_rows(
             && ["en", "ru", "credit"]
                 .iter()
                 .any(|&c| b.map(|x| field(x, c)) != Some(field(l, c)));
-        let number = |v: &Value| v.as_i64().with_context(|| format!("Invalid number in {}", t.name));
+        let number = |v: &Value| {
+            v.as_i64()
+                .with_context(|| format!("Invalid number in {}", t.name))
+        };
         for (c, _, _) in &t.columns {
             let before = b.map(|b| field(b, c));
             let lv = field(l, c);
@@ -851,7 +888,9 @@ impl Share {
             !name.is_empty()
                 && name.len() <= 80
                 && !name.starts_with('-')
-                && name.chars().all(|c| c.is_alphanumeric() || " ._$-".contains(c)),
+                && name
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || " ._$-".contains(c)),
             "Invalid share name (folders inside the share are not supported)"
         );
         Ok(Some(Self {
@@ -896,7 +935,11 @@ pub fn share(root: &Path) -> Result<Option<Share>> {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             // One-time upgrade: keep the old address only where it was used.
-            let text = if synced_before(root)? { LEGACY_SHARE } else { "" };
+            let text = if synced_before(root)? {
+                LEGACY_SHARE
+            } else {
+                ""
+            };
             std::fs::create_dir_all(root)?;
             std::fs::write(&path, format!("{text}\n"))?;
             text.into()
@@ -985,7 +1028,11 @@ impl Store for Smb<'_> {
             .stderr(Stdio::piped())
             .spawn()?;
         let data = serde_json::to_vec(s)?;
-        let written = child.stdin.take().context("SMB helper stdin")?.write_all(&data);
+        let written = child
+            .stdin
+            .take()
+            .context("SMB helper stdin")?
+            .write_all(&data);
         let out = child.wait_with_output()?;
         if out.status.code() == Some(4) {
             return Ok(false);
@@ -1164,7 +1211,11 @@ fn prepare(
         .zip(remote)
         .is_some_and(|(b, r)| b.revision == r.revision && b.tables == r.tables);
     let bound = remote_library.is_none() || ours;
-    if !had_pending && !recovering && bound && same_base && remote.is_some_and(|r| local == r.tables)
+    if !had_pending
+        && !recovering
+        && bound
+        && same_base
+        && remote.is_some_and(|r| local == r.tables)
     {
         return Ok(None);
     }
@@ -1206,7 +1257,7 @@ fn prepare(
         };
         let snapshot = Snapshot {
             format: "VocabularyTrainer".into(),
-            version: 9,
+            version: 10,
             generation: remote.map_or(0, |r| r.generation).max(floor_generation) + 1,
             revision,
             parent: remote.map(|r| r.revision.clone()),
@@ -1227,6 +1278,9 @@ fn prepare(
     }))
 }
 fn apply(db: &Connection, schema: &[Table], plan: &Plan) -> Result<()> {
+    // Invalidate undo atomically with the snapshot. A grade may have been
+    // recorded while the worker was downloading the remote library.
+    db.execute("DELETE FROM last_grade_undo", [])?;
     if let Some(merged) = &plan.merged {
         replace_local(db, schema, merged)?;
     }
@@ -1234,7 +1288,10 @@ fn apply(db: &Connection, schema: &[Table], plan: &Plan) -> Result<()> {
         "UPDATE android_sync SET base=?,pending=?,library=COALESCE(?,library) WHERE id=1",
         params![
             plan.base,
-            plan.pending.as_ref().map(serde_json::to_string).transpose()?,
+            plan.pending
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()?,
             plan.library
         ],
     )?;
@@ -1386,10 +1443,19 @@ mod tests {
 
     #[test]
     fn synced_word_pair_can_be_repaired_and_shared_without_losing_history() -> Result<()> {
-        let root = std::env::temp_dir().join(format!("vt-sync-repair-{}", uuid(&Connection::open_in_memory()?)?));
+        let root = std::env::temp_dir().join(format!(
+            "vt-sync-repair-{}",
+            uuid(&Connection::open_in_memory()?)?
+        ));
         let mut pc = Library::open(&root.join("pc"))?;
         let mut phone = Library::open(&root.join("phone"))?;
-        pc.save(&Entry { word: "means".into(), meaning: "способ".into(), en: "means".into(), ru: "способ".into(), ..Default::default() })?;
+        pc.save(&Entry {
+            word: "means".into(),
+            meaning: "способ".into(),
+            en: "means".into(),
+            ru: "способ".into(),
+            ..Default::default()
+        })?;
         let before = pc.rows()?.remove(0);
         let server = Server::default();
         sync_db(&mut pc.db, &server)?;
@@ -1400,7 +1466,10 @@ mod tests {
         sync_db(&mut phone.db, &server)?;
         sync_db(&mut pc.db, &server)?;
         let merged = pc.rows()?.remove(0);
-        assert_eq!((&merged.id, merged.due, merged.reviews), (&before.id, before.due, before.reviews));
+        assert_eq!(
+            (&merged.id, merged.due, merged.reviews),
+            (&before.id, before.due, before.reviews)
+        );
         assert_eq!(merged.en, repaired.en);
         drop((pc, phone));
         std::fs::remove_dir_all(root)?;
@@ -1408,21 +1477,40 @@ mod tests {
     }
     #[test]
     fn authored_examples_and_extended_ranks_reach_another_device() -> Result<()> {
-        let root = std::env::temp_dir().join(format!("vt-sync-10k-{}", uuid(&Connection::open_in_memory()?)?));
+        let root = std::env::temp_dir().join(format!(
+            "vt-sync-10k-{}",
+            uuid(&Connection::open_in_memory()?)?
+        ));
         let mut pc = Library::open(&root.join("pc"))?;
         let mut phone = Library::open(&root.join("phone"))?;
-        let e = Entry { word: "know".into(), meaning: "знать".into(), pos: "verb".into(),
-            en: "I know where the spare key is.".into(), ru: "Я знаю, где лежит запасной ключ.".into(),
-            credit: "VocabularyTrainer · authored example".into(), rank: Some(10451),
-            examples: vec![("Do you know the name of this song?".into(), "Ты знаешь название этой песни?".into(), "VocabularyTrainer · authored example".into())],
-            ..Default::default() };
+        let e = Entry {
+            word: "know".into(),
+            meaning: "знать".into(),
+            pos: "verb".into(),
+            en: "I know where the spare key is.".into(),
+            ru: "Я знаю, где лежит запасной ключ.".into(),
+            credit: "VocabularyTrainer · authored example".into(),
+            rank: Some(10451),
+            examples: vec![(
+                "Do you know the name of this song?".into(),
+                "Ты знаешь название этой песни?".into(),
+                "VocabularyTrainer · authored example".into(),
+            )],
+            ..Default::default()
+        };
         crate::discovery::record(&pc, &e, false, true)?;
         let server = Server::default();
         sync_db(&mut pc.db, &server)?;
         sync_db(&mut phone.db, &server)?;
-        let rank: i64 = phone.db.query_row("SELECT rank FROM discovery_answers WHERE word='know'", [], |r| r.get(0))?;
+        let rank: i64 = phone.db.query_row(
+            "SELECT rank FROM discovery_answers WHERE word='know'",
+            [],
+            |r| r.get(0),
+        )?;
         assert_eq!(rank, 10451);
-        let example: String = phone.db.query_row("SELECT en FROM lesson_examples", [], |r| r.get(0))?;
+        let example: String = phone
+            .db
+            .query_row("SELECT en FROM lesson_examples", [], |r| r.get(0))?;
         assert_eq!(example, "Do you know the name of this song?");
         drop((pc, phone));
         std::fs::remove_dir_all(root)?;
@@ -1460,10 +1548,13 @@ mod tests {
         phone.record_view(&unseen.id, true)?;
         phone.grade(&unseen, Rating::Again, true)?;
         let reverse = phone.rows()?.remove(0);
+        assert!(phone.can_undo_grade()?);
         sync_db(&mut phone.db, &server)?;
+        assert!(!phone.can_undo_grade()?);
         sync_db(&mut pc.db, &server)?;
+        assert!(!pc.can_undo_grade()?);
         sync_db(&mut phone.db, &server)?;
-        assert_eq!(server.read()?.unwrap().version, 9);
+        assert_eq!(server.read()?.unwrap().version, 10);
         let merged = pc.rows()?.remove(0);
         assert_eq!(
             (merged.reviews, merged.views, merged.due, merged.last_failed),
@@ -1556,7 +1647,7 @@ mod tests {
             tables,
         };
         let upgraded = snapshot.upgrade()?;
-        assert_eq!(upgraded.version, 9);
+        assert_eq!(upgraded.version, 10);
         assert!(upgraded.tables["fsrs_weights"].is_empty());
         let schedule = upgraded.tables["cards"][0]["schedule"]
             .as_str()
@@ -1695,7 +1786,7 @@ mod tests {
         let generation = server.read()?.unwrap().generation;
         sync_db(&mut pc.db, &server)?;
         assert_eq!(server.read()?.unwrap().generation, generation);
-        assert_eq!(server.read()?.unwrap().version, 9);
+        assert_eq!(server.read()?.unwrap().version, 10);
         // Both devices answered the same prompt offline. Keep the request to
         // learn, the original check time, and the independent reverse mark.
         pc.db
@@ -1709,7 +1800,7 @@ mod tests {
         sync_db(&mut phone.db, &server)?;
         sync_db(&mut pc.db, &server)?;
         let published = server.read()?.unwrap();
-        assert_eq!(published.version, 9);
+        assert_eq!(published.version, 10);
         let published = published.upgrade()?;
         assert_eq!(published.tables["discovery_answers"].len(), 2);
         assert_eq!(read_local(&phone.db, &schema)?, published.tables);
@@ -1769,7 +1860,10 @@ mod tests {
         let schema = Table::list(&pc.db)?;
         let before = read_local(&pc.db, &schema)?;
         let error = sync_db_with(&mut pc.db, &ours, true).unwrap_err();
-        assert!(format!("{error:#}").contains("different library"), "{error:#}");
+        assert!(
+            format!("{error:#}").contains("different library"),
+            "{error:#}"
+        );
         assert_eq!(before, read_local(&pc.db, &schema)?);
         assert_eq!(
             ours.read()?.unwrap().library,
@@ -1790,6 +1884,38 @@ mod tests {
         sync_db(&mut legacy.db, &server)?;
         assert_eq!(server.read()?.unwrap().library, Some(bound));
         drop((pc, stranger, legacy, phone));
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_share_defaults_to_strict_then_exchanges_learn_ahead() -> Result<()> {
+        let root = temp_root("sync-ahead")?;
+        let mut pc = Library::open(&root.join("pc"))?;
+        let mut phone = Library::open(&root.join("phone"))?;
+        let server = Server::default();
+        sync_db(&mut pc.db, &server)?;
+        assert!(server.read()?.is_none());
+        pc.save(&word("remember"))?;
+        sync_db(&mut pc.db, &server)?;
+        {
+            let mut file = server.file.borrow_mut();
+            let legacy = file.as_mut().unwrap();
+            legacy.version = 9;
+            legacy.tables.get_mut("study_settings").unwrap()[0].remove("learn_ahead");
+        }
+        sync_db(&mut phone.db, &server)?;
+        assert_eq!(phone.rows()?.len(), 1);
+        phone
+            .db
+            .execute("UPDATE study_settings SET learn_ahead=120", [])?;
+        sync_db(&mut phone.db, &server)?;
+        sync_db(&mut pc.db, &server)?;
+        let ahead: i64 = pc
+            .db
+            .query_row("SELECT learn_ahead FROM study_settings", [], |r| r.get(0))?;
+        assert_eq!(ahead, 120);
+        drop((pc, phone));
         std::fs::remove_dir_all(root)?;
         Ok(())
     }
@@ -1861,14 +1987,32 @@ mod tests {
         // A fast clock on the other device must not win with a smaller sample.
         let fast_clock = row("[2]", 9_999_999_999, 200);
         for (local, remote) in [(&trained, &fast_clock), (&fast_clock, &trained)] {
-            let merged = merge_rows(table, &[], std::slice::from_ref(local), std::slice::from_ref(remote), false)?;
+            let merged = merge_rows(
+                table,
+                &[],
+                std::slice::from_ref(local),
+                std::slice::from_ref(remote),
+                false,
+            )?;
             assert_eq!(merged, vec![trained.clone()]);
         }
         // Equal samples: the newer optimization, then the server copy.
         let newer = row("[3]", 200, 900);
-        let merged = merge_rows(table, &[], std::slice::from_ref(&newer), std::slice::from_ref(&trained), false)?;
+        let merged = merge_rows(
+            table,
+            &[],
+            std::slice::from_ref(&newer),
+            std::slice::from_ref(&trained),
+            false,
+        )?;
         assert_eq!(merged, vec![newer.clone()]);
-        let merged = merge_rows(table, &[], std::slice::from_ref(&trained), std::slice::from_ref(&newer), false)?;
+        let merged = merge_rows(
+            table,
+            &[],
+            std::slice::from_ref(&trained),
+            std::slice::from_ref(&newer),
+            false,
+        )?;
         assert_eq!(merged, vec![newer.clone()]);
         let same = row("[4]", 200, 900);
         let merged = merge_rows(table, &[], &[same], std::slice::from_ref(&newer), false)?;
@@ -1909,7 +2053,12 @@ mod tests {
         assert_eq!(published.library, agreed.library);
         assert_eq!(published.tables["discovery_answers"].len(), 1);
         assert_eq!(published.tables["study_views"][0]["total"], json!(2));
-        assert!(agreed.writers.keys().all(|k| published.writers.contains_key(k)));
+        assert!(
+            agreed
+                .writers
+                .keys()
+                .all(|k| published.writers.contains_key(k))
+        );
         assert_eq!(read_local(&pc.db, &schema)?, published.tables);
         sync_db(&mut phone.db, &server)?;
         assert_eq!(read_local(&phone.db, &schema)?, published.tables);
@@ -1928,7 +2077,10 @@ mod tests {
         assert_eq!(republished.tables["cards"].len(), 3);
         // Other devices continue normally from the republished file.
         sync_db(&mut pc.db, &server)?;
-        assert_eq!(read_local(&pc.db, &schema)?, read_local(&phone.db, &schema)?);
+        assert_eq!(
+            read_local(&pc.db, &schema)?,
+            read_local(&phone.db, &schema)?
+        );
         assert_eq!(pc.rows()?.len(), 3);
         drop((pc, phone));
         std::fs::remove_dir_all(root)?;
@@ -1939,7 +2091,10 @@ mod tests {
     fn share_address_is_parsed_and_migrated_once() -> Result<()> {
         let parsed = Share::parse("smb://nas.local/My Share")?.unwrap();
         assert_eq!(parsed.to_string(), "//nas.local/My Share");
-        assert_eq!(Share::parse("\\\\10.0.0.2\\share\\")?, Share::parse("10.0.0.2/share")?);
+        assert_eq!(
+            Share::parse("\\\\10.0.0.2\\share\\")?,
+            Share::parse("10.0.0.2/share")?
+        );
         assert!(Share::parse("  ")?.is_none());
         assert!(Share::parse("host").is_err());
         assert!(Share::parse("host/share/folder").is_err());
@@ -1960,7 +2115,10 @@ mod tests {
         );
         assert!(share(&root.join("fresh"))?.is_none());
         set_share(&root.join("fresh"), "//nas/share")?;
-        assert_eq!(share(&root.join("fresh"))?.unwrap().to_string(), "//nas/share");
+        assert_eq!(
+            share(&root.join("fresh"))?.unwrap().to_string(),
+            "//nas/share"
+        );
         set_share(&root.join("synced"), "")?;
         assert!(share(&root.join("synced"))?.is_none());
         drop((synced, fresh));

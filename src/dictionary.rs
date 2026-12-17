@@ -81,6 +81,7 @@ pub fn text(table: &'static str) -> &'static str {
     }
     let sql = match table {
         "frequency" => "SELECT word FROM frequency ORDER BY rank",
+        "frequency_levels" => "SELECT level FROM frequency ORDER BY rank",
         "frequency_aliases" => "SELECT form||char(9)||base FROM frequency_aliases ORDER BY form",
         "glosses" => "SELECT word||char(9)||pos||char(9)||meaning||char(9)||en||char(9)||ru FROM glosses ORDER BY id",
         "verb_forms" => "SELECT verb||char(9)||past||char(9)||participle||char(9)||third||char(9)||ing||char(9)||note FROM verb_forms ORDER BY id",

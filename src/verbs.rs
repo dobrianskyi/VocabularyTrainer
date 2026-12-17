@@ -43,9 +43,6 @@ pub(crate) fn irregular_aliases() -> Vec<(String, String)> {
     }
     result
 }
-fn verb(lex: &Lexicon, word: &str) -> bool {
-    lex.entries(word).iter().any(|s| s.pos == "verb")
-}
 fn lemma(lex: &Lexicon, word: &str) -> String {
     let alias = match word {
         "realised" => Some("realise"),
@@ -63,38 +60,9 @@ fn lemma(lex: &Lexicon, word: &str) -> String {
     if rows().iter().any(|r| r.base == word) {
         return word.into();
     }
-    if let Some(base) = lex.pos_lemma(word, Some("verb"))
-        && base != word {
-            return base.into();
-        }
-    for (suffix, ending) in [
-        ("ies", "y"),
-        ("ied", "y"),
-        ("ing", ""),
-        ("ing", "e"),
-        ("ed", ""),
-        ("ed", "e"),
-        ("es", ""),
-        ("s", ""),
-    ] {
-        if let Some(stem) = word.strip_suffix(suffix) {
-            let candidate = format!("{stem}{ending}");
-            if verb(lex, &candidate) {
-                return candidate;
-            }
-            if matches!(suffix, "ing" | "ed") && stem.len() > 2 {
-                let bytes = stem.as_bytes();
-                if bytes[bytes.len() - 1] == bytes[bytes.len() - 2]
-                    && verb(lex, &stem[..stem.len() - 1])
-                {
-                    return stem[..stem.len() - 1].into();
-                }
-            }
-        }
-    }
-    word.into()
+    lex.pos_lemma(word, Some("verb")).unwrap_or(word).into()
 }
-fn regular(base: &str) -> Forms {
+pub(crate) fn regular(base: &str) -> Forms {
     let vowel = |c: u8| b"aeiou".contains(&c);
     let b = base.as_bytes();
     let n = b.len();
@@ -266,6 +234,10 @@ pub(crate) fn forms(lex: &Lexicon, word: &str, meaning: &str) -> Vec<Forms> {
         }
     }
     found
+}
+/// What tells two form tables apart (lie: lay / lied), to show each once.
+pub(crate) fn forms_key(lex: &Lexicon, word: &str, meaning: &str) -> Vec<String> {
+    forms(lex, word, meaning).into_iter().map(|f| f.past).collect()
 }
 pub(crate) fn show(ui: &mut Ui, lex: &Lexicon, word: &str, meaning: &str) {
     for f in forms(lex, word, meaning) {

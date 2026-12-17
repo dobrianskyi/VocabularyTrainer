@@ -60,3 +60,11 @@ Version 8 supports discovery ranks up to 10,000 and the regrouped frequency list
 ## Version 9: expanded frequency list
 
 Version 9 supports the expanded frequency list and discovery ranks through 11,000. Desktop and Android must both be updated before syncing. Older snapshots retain card IDs, meanings, review history and schedules; stored frequency ranks are recalculated for the current list during migration.
+
+## Version 10: Learn Ahead
+
+Update both clients before syncing. Earlier snapshots and device baselines migrate with strict timing (0 seconds). The shared study setting accepts 0, 120, 300 or 1200 seconds. This migration does not recalculate review schedules.
+
+## 20,000-word list (2026-12-17)
+
+Discover answers may now carry ranks up to 20,000 and the frequency goal goes up to 20,000. Older clients reject such records, so update the desktop and Android apps together. Opening the library once rewrites the ranks of saved cards and answers for the new list order.

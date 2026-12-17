@@ -577,6 +577,7 @@ impl Drill {
         lib: &crate::library::Library,
         reverse: bool,
     ) -> Result<()> {
+        let panel_width = ui.available_width();
         let db = &lib.db;
         if self.reverse != reverse {
             let focus = self.focus.clone();
@@ -744,35 +745,21 @@ impl Drill {
             .show(ui, |ui| {
                 design::surface(ui).show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(if reverse {
-                                "Say it in Russian"
-                            } else {
-                                "Say it in English"
-                            })
-                            .color(design::accent(ui)),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            // Painted arrows: the interface font has no arrow glyphs.
-                            for (direction, tooltip) in [(1i8, "Next situation"), (-1, "Previous situation")] {
-                                let response = ui
-                                    .add_sized([28., 24.], egui::Button::new(""))
-                                    .on_hover_text(tooltip);
-                                let center = response.rect.center();
-                                let dx = direction as f32;
-                                let stroke = egui::Stroke::new(1.6, ui.style().interact(&response).fg_stroke.color);
-                                ui.painter().line_segment([center - egui::vec2(6., 0.), center + egui::vec2(6., 0.)], stroke);
-                                ui.painter().line(
-                                    vec![center + egui::vec2(dx * 2., -4.), center + egui::vec2(dx * 6., 0.), center + egui::vec2(dx * 2., 4.)],
-                                    stroke,
-                                );
-                                if response.clicked() {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(ui.available_width(), 36.),
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            for (direction, tooltip) in [(1, "Next situation"), (-1, "Previous situation")] {
+                                if design::arrow_button(ui, direction, tooltip, true).clicked() {
                                     self.swap(direction);
                                 }
                             }
-                        });
-                    });
+                            let title = if reverse { "Say it in Russian" } else { "Say it in English" };
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                ui.label(RichText::new(title).color(design::accent(ui)));
+                            });
+                        },
+                    );
                     if !reverse {
                         // The point the speaker wants to make; the tense is left to guess.
                         ui.label(
@@ -834,7 +821,15 @@ impl Drill {
                             crate::study::english(ui, lib, item.answer, 26., None, true);
                         }
                         ui.add_space(5.);
-                        ui.label(RichText::new(format!("{} · {}", item.tense, item.form)).strong());
+                        ui.horizontal_wrapped(|ui| {
+                            match crate::tense_guide::tag_for_drill(item.tense) {
+                                Some(tag) => crate::tense_guide::link(ui, tag, item.tense, 14.),
+                                None => {
+                                    ui.label(RichText::new(item.tense).strong());
+                                }
+                            }
+                            ui.label(RichText::new(format!("· {}", item.form)).strong());
+                        });
                         ui.add(egui::Label::new(item.reason).wrap());
                         ui.separator();
                         if let Some(note) = usage_note(item.tense) {
@@ -852,61 +847,64 @@ impl Drill {
                 }
             });
         ui.add_space(8.);
-        if self.revealed && self.rehearsal {
-            if let Some(rating) = design::rating_buttons(ui) {
-                self.rate(db, rating)?;
-            }
-        } else if self.revealed {
-            if self.preview_for != (item.id.to_owned(), self.hint)
-                || self.preview_changes != db.total_changes()
-            {
-                self.preview_changes = db.total_changes();
-                self.preview_for = (item.id.to_owned(), self.hint);
-                let hinted = self.hint;
-                let weights = crate::library::load_weights(db);
-                let fsrs = crate::library::scheduler(&weights);
-                let state: Option<Memory> = db
-                    .query_row(
-                        "SELECT schedule FROM grammar_schedule WHERE prompt=?",
-                        [prompt_key(item.id, self.reverse)],
-                        |r| r.get(0),
-                    )
-                    .optional()?
-                    .flatten()
-                    .and_then(|s: String| serde_json::from_str(&s).ok());
-                self.preview_items = match crate::library::preview_intervals(
-                    &fsrs,
-                    state,
-                    Utc::now(),
-                    0.9,
-                    hinted,
-                ) {
-                    Ok(intervals) => [Rating::Again, Rating::Hard, Rating::Good, Rating::Easy]
-                        .into_iter()
-                        .zip(intervals)
-                        .map(|(r, secs)| (r, design::interval_text(secs)))
-                        .collect::<Vec<_>>(),
-                    Err(_) => vec![],
-                };
-            }
-            if self.preview_items.is_empty() {
+        ui.scope(|ui| -> Result<()> {
+            ui.set_width(panel_width);
+            if self.revealed && self.rehearsal {
                 if let Some(rating) = design::rating_buttons(ui) {
                     self.rate(db, rating)?;
                 }
-            } else if let Some(rating) = design::rating_buttons_intervals(ui, &self.preview_items) {
-                self.rate(db, rating)?;
+            } else if self.revealed {
+                if self.preview_for != (item.id.to_owned(), self.hint)
+                    || self.preview_changes != db.total_changes()
+                {
+                    self.preview_changes = db.total_changes();
+                    self.preview_for = (item.id.to_owned(), self.hint);
+                    let hinted = self.hint;
+                    let weights = crate::library::load_weights(db);
+                    let fsrs = crate::library::scheduler(&weights);
+                    let state: Option<Memory> = db
+                        .query_row(
+                            "SELECT schedule FROM grammar_schedule WHERE prompt=?",
+                            [prompt_key(item.id, self.reverse)],
+                            |r| r.get(0),
+                        )
+                        .optional()?
+                        .flatten()
+                        .and_then(|s: String| serde_json::from_str(&s).ok());
+                    self.preview_items = match crate::library::preview_intervals(
+                        &fsrs,
+                        state,
+                        Utc::now(),
+                        0.9,
+                        hinted,
+                    ) {
+                        Ok(intervals) => [Rating::Again, Rating::Hard, Rating::Good, Rating::Easy]
+                            .into_iter()
+                            .zip(intervals)
+                            .map(|(r, secs)| (r, design::interval_text(secs)))
+                            .collect::<Vec<_>>(),
+                        Err(_) => vec![],
+                    };
+                }
+                if self.preview_items.is_empty() {
+                    if let Some(rating) = design::rating_buttons(ui) {
+                        self.rate(db, rating)?;
+                    }
+                } else if let Some(rating) = design::rating_buttons_intervals(ui, &self.preview_items) {
+                    self.rate(db, rating)?;
+                }
+                ui.weak("Again — не вспомнил · Hard — правильный ответ с трудом.");
+            } else if ui
+                .add_sized(
+                    [ui.available_width(), 50.],
+                    design::primary("Show a response"),
+                )
+                .clicked()
+            {
+                self.revealed = true;
             }
-            ui.weak("Again — не вспомнил · Hard — правильный ответ с трудом.");
-        } else if ui
-            .add_sized(
-                [ui.available_width(), 50.],
-                design::primary("Show a response"),
-            )
-            .clicked()
-        {
-            self.revealed = true;
-        }
-        Ok(())
+            Ok(())
+        }).inner
     }
 }
 
@@ -1105,7 +1103,7 @@ mod tests {
             .collect();
         assert_eq!(
             labels,
-            ["Again · 1m", "Hard · 6m", "Good · 10m", "Easy · 8d"]
+            ["Again · 1m", "Hard · 5:30", "Good · 10m", "Easy · 8d"]
         );
         drop(lib);
         std::fs::remove_dir_all(root)?;

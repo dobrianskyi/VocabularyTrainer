@@ -285,8 +285,10 @@ pub(crate) fn load_weights(db: &Connection) -> Vec<f32> {
 
 /// Device-local switch for personal FSRS weights (on by default).
 pub(crate) fn personalized(db: &Connection) -> bool {
-    db.query_row("SELECT personalize FROM fsrs_options WHERE id=1", [], |r| r.get(0))
-        .unwrap_or(true)
+    db.query_row("SELECT personalize FROM fsrs_options WHERE id=1", [], |r| {
+        r.get(0)
+    })
+    .unwrap_or(true)
 }
 
 /// Recompute stability and difficulty from the full history with the
@@ -295,14 +297,21 @@ pub(crate) fn personalized(db: &Connection) -> bool {
 pub(crate) fn recompute_memory(db: &Connection) -> Result<()> {
     let fsrs = scheduler(&load_weights(db));
     let tx = db.unchecked_transaction()?;
-    for (table, key, log, link) in [("cards", "id", "reviews", "card"), ("reverse_study", "card", "reverse_reviews", "card"),
-        ("grammar_schedule", "prompt", "grammar_reviews", "prompt")] {
+    for (table, key, log, link) in [
+        ("cards", "id", "reviews", "card"),
+        ("reverse_study", "card", "reverse_reviews", "card"),
+        ("grammar_schedule", "prompt", "grammar_reviews", "prompt"),
+    ] {
         let rows: Vec<(String, String)> = tx
-            .prepare(&format!("SELECT {key},schedule FROM {table} WHERE schedule IS NOT NULL"))?
+            .prepare(&format!(
+                "SELECT {key},schedule FROM {table} WHERE schedule IS NOT NULL"
+            ))?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
         for (id, schedule) in rows {
-            let Ok(mut memory) = serde_json::from_str::<Memory>(&schedule) else { continue };
+            let Ok(mut memory) = serde_json::from_str::<Memory>(&schedule) else {
+                continue;
+            };
             let history: Vec<(i64, Rating, bool)> = tx
                 .prepare_cached(&format!(
                     "SELECT rating,reviewed,CASE WHEN coalesce(json_extract(log,'$.scheduler_version'),0)<2 THEN coalesce(json_extract(log,'$.hint_used'),0) ELSE 0 END FROM {log} WHERE {link}=? ORDER BY reviewed,coalesce(json_extract(log,'$.reviewed_ms'),reviewed*1000),id"))?
@@ -318,8 +327,10 @@ pub(crate) fn recompute_memory(db: &Connection) -> Result<()> {
             memory.stability = rebuilt.stability;
             memory.difficulty = rebuilt.difficulty;
             memory.stability_fast = rebuilt.stability_fast;
-            tx.execute(&format!("UPDATE {table} SET schedule=? WHERE {key}=?"),
-                params![serde_json::to_string(&memory)?, id])?;
+            tx.execute(
+                &format!("UPDATE {table} SET schedule=? WHERE {key}=?"),
+                params![serde_json::to_string(&memory)?, id],
+            )?;
         }
     }
     tx.commit()?;
@@ -636,35 +647,55 @@ impl WordKnowledge {
 }
 
 pub(crate) fn migrate_word_goal(db: &Connection) -> Result<()> {
-    let sql: String = db.query_row("SELECT sql FROM sqlite_master WHERE type='table' AND name='presentation_settings'", [], |r| r.get(0))?;
+    let sql: String = db.query_row(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='presentation_settings'",
+        [],
+        |r| r.get(0),
+    )?;
     if !sql.contains("frequency_goal") {
         db.execute_batch("ALTER TABLE presentation_settings ADD COLUMN frequency_goal INTEGER NOT NULL DEFAULT 1000 CHECK(frequency_goal IN (1000,2000,3000,4000,5000))")?;
     }
-    let sql: String = db.query_row("SELECT sql FROM sqlite_master WHERE type='table' AND name='discovery_answers'", [], |r| r.get(0))?;
-    if !sql.contains("11000") {
+    let sql: String = db.query_row(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='discovery_answers'",
+        [],
+        |r| r.get(0),
+    )?;
+    // Each list change rewrites the ranks of saved cards and answers.
+    if !sql.contains("BETWEEN 1 AND 20000") {
         let tx = db.unchecked_transaction()?;
         tx.execute_batch("DROP VIEW IF EXISTS study_cards; DROP VIEW IF EXISTS active_round_plan; DROP VIEW IF EXISTS active_word_history;
-            CREATE TABLE presentation_settings_new(id INTEGER PRIMARY KEY CHECK(id=1), reverse INTEGER NOT NULL DEFAULT 0, frequency_goal INTEGER NOT NULL DEFAULT 1000 CHECK(frequency_goal IN (1000,2000,3000,4000,5000,6000,7000,8000,9000,10000)));
+            CREATE TABLE presentation_settings_new(id INTEGER PRIMARY KEY CHECK(id=1), reverse INTEGER NOT NULL DEFAULT 0, frequency_goal INTEGER NOT NULL DEFAULT 1000 CHECK(frequency_goal IN (1000,2000,3000,4000,5000,6000,7000,8000,9000,10000,11000,12000,13000,14000,15000,16000,17000,18000,19000,20000)));
             INSERT INTO presentation_settings_new SELECT id,reverse,frequency_goal FROM presentation_settings;
             DROP TABLE presentation_settings;
             ALTER TABLE presentation_settings_new RENAME TO presentation_settings;
-            CREATE TABLE discovery_answers_new(word TEXT NOT NULL, reverse INTEGER NOT NULL CHECK(reverse IN (0,1)), learn INTEGER NOT NULL CHECK(learn IN (0,1)), rank INTEGER NOT NULL CHECK(rank BETWEEN 1 AND 11000), checked_at INTEGER NOT NULL, PRIMARY KEY(word,reverse));
+            CREATE TABLE discovery_answers_new(word TEXT NOT NULL, reverse INTEGER NOT NULL CHECK(reverse IN (0,1)), learn INTEGER NOT NULL CHECK(learn IN (0,1)), rank INTEGER NOT NULL CHECK(rank BETWEEN 1 AND 20000), checked_at INTEGER NOT NULL, PRIMARY KEY(word,reverse));
             INSERT INTO discovery_answers_new SELECT word,reverse,learn,rank,checked_at FROM discovery_answers;
             DROP TABLE discovery_answers;
             ALTER TABLE discovery_answers_new RENAME TO discovery_answers;")?;
         tx.execute_batch(include_str!("schema.sql"))?;
-        let cards = tx.prepare("SELECT id,word FROM cards")?
+        let cards = tx
+            .prepare("SELECT id,word FROM cards")?
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         for (id, word) in cards {
-            tx.execute("UPDATE cards SET rank=? WHERE id=?", params![crate::coverage::frequency_position(&word).map(|rank| rank as i64), id])?;
+            tx.execute(
+                "UPDATE cards SET rank=? WHERE id=?",
+                params![
+                    crate::coverage::frequency_position(&word).map(|rank| rank as i64),
+                    id
+                ],
+            )?;
         }
-        let answers = tx.prepare("SELECT word,reverse FROM discovery_answers")?
+        let answers = tx
+            .prepare("SELECT word,reverse FROM discovery_answers")?
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         for (word, reverse) in answers {
             if let Some(rank) = crate::coverage::frequency_position(&word) {
-                tx.execute("UPDATE discovery_answers SET rank=? WHERE word=? AND reverse=?", params![rank as i64, word, reverse])?;
+                tx.execute(
+                    "UPDATE discovery_answers SET rank=? WHERE word=? AND reverse=?",
+                    params![rank as i64, word, reverse],
+                )?;
             }
         }
         tx.commit()?;
@@ -677,26 +708,46 @@ pub(crate) fn migrate_word_goal(db: &Connection) -> Result<()> {
 /// once; history and schedules are untouched. Removed words keep no rank.
 fn rerank_if_list_changed(db: &Connection) -> Result<()> {
     let list = crate::coverage::frequency();
-    let fingerprint = format!("{:016x}:{}", list.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3)), list.lines().count());
+    let fingerprint = format!(
+        "{:016x}:{}",
+        list.bytes()
+            .fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64)
+                .wrapping_mul(0x100000001b3)),
+        list.lines().count()
+    );
     db.execute_batch("CREATE TABLE IF NOT EXISTS frequency_list(id INTEGER PRIMARY KEY CHECK(id=1), fingerprint TEXT NOT NULL)")?;
-    let stored: Option<String> = db.query_row("SELECT fingerprint FROM frequency_list WHERE id=1", [], |r| r.get(0)).optional()?;
+    let stored: Option<String> = db
+        .query_row(
+            "SELECT fingerprint FROM frequency_list WHERE id=1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
     if stored.as_deref() == Some(fingerprint.as_str()) {
         return Ok(());
     }
     let tx = db.unchecked_transaction()?;
-    let cards = tx.prepare("SELECT id,word FROM cards")?
+    let cards = tx
+        .prepare("SELECT id,word FROM cards")?
         .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for (id, word) in cards {
         let rank = crate::coverage::frequency_position(&word).map(|rank| rank as i64);
-        tx.execute("UPDATE cards SET rank=? WHERE id=? AND rank IS NOT ?", params![rank, id, rank])?;
+        tx.execute(
+            "UPDATE cards SET rank=? WHERE id=? AND rank IS NOT ?",
+            params![rank, id, rank],
+        )?;
     }
-    let answers = tx.prepare("SELECT word,reverse FROM discovery_answers")?
+    let answers = tx
+        .prepare("SELECT word,reverse FROM discovery_answers")?
         .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for (word, reverse) in answers {
         if let Some(rank) = crate::coverage::frequency_position(&word) {
-            tx.execute("UPDATE discovery_answers SET rank=? WHERE word=? AND reverse=? AND rank<>?", params![rank as i64, word, reverse, rank as i64])?;
+            tx.execute(
+                "UPDATE discovery_answers SET rank=? WHERE word=? AND reverse=? AND rank<>?",
+                params![rank as i64, word, reverse, rank as i64],
+            )?;
         }
     }
     tx.execute("INSERT INTO frequency_list(id,fingerprint) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET fingerprint=excluded.fingerprint", [&fingerprint])?;
@@ -711,7 +762,7 @@ pub struct Library {
     assets: PathBuf,
     pub lexicon: crate::lexicon::Lexicon,
     ranks: HashMap<String, usize>,
-    pub ipa: HashMap<String, String>,
+    pub ipa: Pronunciations,
 }
 #[cfg(not(target_os = "android"))]
 struct TranslationState {
@@ -730,7 +781,10 @@ static TRANSLATION: TranslationState = TranslationState {
 #[cfg(not(target_os = "android"))]
 pub fn translation_status() -> (bool, Option<String>) {
     use std::sync::atomic::Ordering;
-    (TRANSLATION.finished.swap(false, Ordering::SeqCst), TRANSLATION.error.lock().unwrap().take())
+    (
+        TRANSLATION.finished.swap(false, Ordering::SeqCst),
+        TRANSLATION.error.lock().unwrap().take(),
+    )
 }
 
 /// Run the local Bergamot model through node. stdin, stdout and stderr are
@@ -738,8 +792,16 @@ pub fn translation_status() -> (bool, Option<String>) {
 /// on any error or after a timeout proportional to the batch.
 #[cfg(not(target_os = "android"))]
 fn translate(script: &Path, dir: &Path, sentences: &[String]) -> Result<Vec<String>> {
-    use std::{io::{Read, Write}, process::{Command, Stdio}, time::{Duration, Instant}};
-    ensure!(dir.join("worker.js").is_file(), "Local translation model not found in {}", dir.display());
+    use std::{
+        io::{Read, Write},
+        process::{Command, Stdio},
+        time::{Duration, Instant},
+    };
+    ensure!(
+        dir.join("worker.js").is_file(),
+        "Local translation model not found in {}",
+        dir.display()
+    );
     let mut child = Command::new("node")
         .arg(script)
         .arg(dir)
@@ -752,9 +814,16 @@ fn translate(script: &Path, dir: &Path, sentences: &[String]) -> Result<Vec<Stri
     let mut stdin = child.stdin.take().context("stdin")?;
     let writer = std::thread::spawn(move || stdin.write_all(&input));
     let mut stdout = child.stdout.take().context("stdout")?;
-    let reader = std::thread::spawn(move || { let mut v = Vec::new(); stdout.read_to_end(&mut v).map(|_| v) });
+    let reader = std::thread::spawn(move || {
+        let mut v = Vec::new();
+        stdout.read_to_end(&mut v).map(|_| v)
+    });
     let mut stderr = child.stderr.take().context("stderr")?;
-    let errors = std::thread::spawn(move || { let mut v = Vec::new(); let _ = stderr.read_to_end(&mut v); v });
+    let errors = std::thread::spawn(move || {
+        let mut v = Vec::new();
+        let _ = stderr.read_to_end(&mut v);
+        v
+    });
     let limit = Duration::from_secs(60 + 2 * sentences.len() as u64).min(Duration::from_secs(900));
     let started = Instant::now();
     let status = loop {
@@ -768,10 +837,18 @@ fn translate(script: &Path, dir: &Path, sentences: &[String]) -> Result<Vec<Stri
         }
         std::thread::sleep(Duration::from_millis(100));
     };
-    let written = writer.join().map_err(|_| anyhow::anyhow!("translation input thread failed"))?;
-    let output = reader.join().map_err(|_| anyhow::anyhow!("translation output thread failed"))??;
+    let written = writer
+        .join()
+        .map_err(|_| anyhow::anyhow!("translation input thread failed"))?;
+    let output = reader
+        .join()
+        .map_err(|_| anyhow::anyhow!("translation output thread failed"))??;
     let stderr = errors.join().unwrap_or_default();
-    ensure!(status.success(), "Mozilla translation failed: {}", String::from_utf8_lossy(&stderr));
+    ensure!(
+        status.success(),
+        "Mozilla translation failed: {}",
+        String::from_utf8_lossy(&stderr)
+    );
     written.context("Writing to the translator failed")?;
     let translated: Vec<String> = serde_json::from_slice(&output)?;
     ensure!(
@@ -783,6 +860,89 @@ fn translate(script: &Path, dir: &Path, sentences: &[String]) -> Result<Vec<Stri
 
 /// Leech row: card id, word, meaning, lapses, paused.
 pub type Leech = (String, String, String, i64, bool);
+/// Entries of levels A1–B1 at the top of the list: the words every example may
+/// use (scripts/check-examples.py applies the same limit).
+pub(crate) const SIMPLE_WORDS: usize = 3346;
+/// IPA with the Russian-letter reading ("/həˈləʊ/ · хэло́у"), asked from the
+/// dictionary database on demand instead of loading 80,000 entries at start.
+pub struct Pronunciations {
+    db: Connection,
+    cache: std::cell::RefCell<HashMap<String, Option<String>>>,
+}
+impl Pronunciations {
+    fn open() -> Result<Self> {
+        Ok(Self { db: crate::dictionary::open()?, cache: Default::default() })
+    }
+    pub fn get(&self, word: &str) -> Option<String> {
+        if let Some(found) = self.cache.borrow().get(word) {
+            return found.clone();
+        }
+        let found = self
+            .db
+            .prepare_cached("SELECT ipa||CASE WHEN ru<>'' THEN ' · '||ru ELSE '' END FROM pronunciation WHERE word=?")
+            .ok()
+            .and_then(|mut s| s.query_row([word], |r| r.get(0)).ok());
+        self.cache.borrow_mut().insert(word.to_owned(), found.clone());
+        found
+    }
+    #[cfg(test)]
+    pub fn contains_key(&self, word: &str) -> bool {
+        self.get(word).is_some()
+    }
+}
+/// One example of a word in a key tense (assets/tense-examples.tsv).
+#[derive(Clone, Debug)]
+pub(crate) struct TenseExample {
+    pub tense: String,
+    pub en: String,
+    pub ru: String,
+    pub why: String,
+    pub meaning: String,
+    /// statement, negative or question.
+    pub kind: String,
+}
+/// Wanted share of each sentence type among the examples a learner sees.
+pub(crate) const KIND_SHARE: [(&str, f64); 3] = [("statement", 0.6), ("negative", 0.2), ("question", 0.2)];
+/// Each shown example multiplies older counts by this: about the last 50 count.
+const KIND_DECAY: f64 = 0.98;
+/// statement, negative or question, the same rule as scripts/check-tense-examples.py.
+pub(crate) fn sentence_kind(en: &str) -> &'static str {
+    if en.trim_end().ends_with('?') {
+        return "question";
+    }
+    let low = format!(" {} ", en.to_lowercase().replace('’', "'"));
+    let negative = low.contains("n't")
+        || low
+            .split(|c: char| !c.is_alphabetic())
+            .any(|w| matches!(w, "not" | "never" | "nobody" | "nothing" | "nowhere"))
+        || low.contains(" no one ");
+    if negative { "negative" } else { "statement" }
+}
+pub(crate) fn kind_label(kind: &str) -> &'static str {
+    match kind {
+        "negative" => "отрицание",
+        "question" => "вопрос",
+        _ => "",
+    }
+}
+/// Order in which a card walks through the tenses.
+pub(crate) const TENSE_ORDER: [&str; 9] =
+    ["past", "now", "perfect", "will", "pastcont", "goingto", "arrange", "pastperf", "perfcont"];
+pub(crate) fn tense_name(tag: &str) -> &'static str {
+    match tag {
+        "past" => "Past Simple",
+        "now" => "Present Continuous",
+        "perfect" => "Present Perfect",
+        "pastcont" => "Past Continuous",
+        "will" => "Future with will",
+        "goingto" => "Be going to",
+        "arrange" => "Present Continuous · arrangement",
+        "pastperf" => "Past Perfect",
+        "perfcont" => "Present Perfect Continuous",
+        _ => "",
+    }
+}
+pub(crate) const TENSE_CREDIT: &str = "VocabularyTrainer · tense example";
 pub(crate) const AUTHORED_CREDIT: &str = "VocabularyTrainer · authored example";
 /// Anki's default leech threshold.
 pub const LEECH_LAPSES: i64 = 8;
@@ -805,6 +965,15 @@ impl Library {
         db.busy_timeout(std::time::Duration::from_secs(3))?;
         let migration = db.unchecked_transaction()?;
         migration.execute_batch(include_str!("schema.sql"))?;
+        // Device-local, deliberately excluded from sync snapshots. A sync clears
+        // this row before merging, making undo strictly pre-sync.
+        migration.execute_batch(
+            "CREATE TABLE IF NOT EXISTS last_grade_undo(
+            id INTEGER PRIMARY KEY CHECK(id=1), card TEXT NOT NULL, reverse INTEGER NOT NULL,
+            event TEXT NOT NULL, old_schedule TEXT, old_due INTEGER NOT NULL,
+            old_reviews INTEGER NOT NULL, reverse_existed INTEGER NOT NULL,
+            created INTEGER NOT NULL);",
+        )?;
         if !migration.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('study_settings') WHERE name='new_limit')",[],|r|r.get::<_,bool>(0))? {
             migration.execute_batch("ALTER TABLE study_settings ADD COLUMN new_limit INTEGER NOT NULL DEFAULT 3 CHECK(new_limit BETWEEN 0 AND 9999)")?;
         }
@@ -813,6 +982,10 @@ impl Library {
                 UPDATE study_settings SET daily_limit=max(daily_limit,200),new_limit=CASE WHEN new_limit=3 THEN 15 ELSE new_limit END")?;
         }
         for (name, declaration) in [
+            (
+                "learn_ahead",
+                "INTEGER NOT NULL DEFAULT 0 CHECK(learn_ahead IN (0,120,300,1200))",
+            ),
             ("daily_bonus", "INTEGER NOT NULL DEFAULT 0"),
             ("new_bonus", "INTEGER NOT NULL DEFAULT 0"),
             ("bonus_day", "TEXT NOT NULL DEFAULT ''"),
@@ -826,14 +999,19 @@ impl Library {
             }
         }
         // Limits used to stop at 100; Anki allows up to 9999 per day.
-        let settings: String = migration.query_row("SELECT sql FROM sqlite_master WHERE type='table' AND name='study_settings'", [], |r| r.get(0))?;
+        let settings: String = migration.query_row(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='study_settings'",
+            [],
+            |r| r.get(0),
+        )?;
         if settings.contains("AND 100)") {
             migration.execute_batch("CREATE TABLE study_settings_new(
                     id INTEGER PRIMARY KEY CHECK(id=1), daily_limit INTEGER NOT NULL CHECK(daily_limit BETWEEN 1 AND 9999),
                     daily_bonus INTEGER NOT NULL DEFAULT 0, new_bonus INTEGER NOT NULL DEFAULT 0,
                     bonus_day TEXT NOT NULL DEFAULT '',
                     new_limit INTEGER NOT NULL DEFAULT 3 CHECK(new_limit BETWEEN 0 AND 9999),
-                    recall_goal INTEGER NOT NULL DEFAULT 5 CHECK(recall_goal BETWEEN 1 AND 50));
+                    recall_goal INTEGER NOT NULL DEFAULT 5 CHECK(recall_goal BETWEEN 1 AND 50),
+                    learn_ahead INTEGER NOT NULL DEFAULT 0 CHECK(learn_ahead IN (0,120,300,1200)));
                 INSERT INTO study_settings_new(id,daily_limit,daily_bonus,new_bonus,bonus_day,new_limit,recall_goal)
                     SELECT id,daily_limit,daily_bonus,new_bonus,bonus_day,new_limit,recall_goal FROM study_settings;
                 DROP TABLE study_settings;
@@ -854,7 +1032,6 @@ impl Library {
             .enumerate()
             .map(|(i, w)| (w.into(), i + 1))
             .collect();
-        let s = crate::dictionary::text("pronunciation");
         let lib = Self {
             #[cfg(not(target_os = "android"))]
             assets,
@@ -862,11 +1039,7 @@ impl Library {
             db,
             examples_db,
             ranks,
-            ipa: s
-                .lines()
-                .filter_map(|l| l.split_once('\t'))
-                .map(|(k, v)| (k.into(), v.into()))
-                .collect(),
+            ipa: Pronunciations::open()?,
         };
         crate::discovery::complete_pending(&lib)?;
         Ok(lib)
@@ -875,29 +1048,55 @@ impl Library {
     /// Russian letters (hello: /həˈləʊ/, хэло́у).
     pub fn reading(&self, word: &str, ipa: &str) -> (String, Option<String>) {
         let ipa = ipa.split(" · ").next().unwrap_or(ipa);
-        let russian = self
-            .ipa
-            .get(&normalize(word))
-            .and_then(|full| full.split_once(" · "))
-            .filter(|(known, ru)| *known == ipa && !ru.is_empty())
-            .map(|(_, ru)| ru.to_owned());
+        let russian = self.ipa.get(&normalize(word)).and_then(|full| {
+            full.split_once(" · ")
+                .filter(|(known, ru)| *known == ipa && !ru.is_empty())
+                .map(|(_, ru)| ru.to_owned())
+        });
         (ipa.to_owned(), russian)
     }
     pub fn displayed_rank(&self, word: &str) -> Option<u32> {
         let word = word.to_lowercase().replace('’', "'");
-        let rank = self.ranks.get(&word).or_else(|| self.ranks.get(crate::coverage::frequency_head(&word))).or_else(|| {
-            let (base, suffix) = word.split_at(word.find('\'')?);
-            let expanded = match suffix { "'m" | "'re" | "'s" => "be", "'ve" => "have", "'ll" => "will", "'d" => "would", "'t" => "not", _ => return None };
-            Some(self.ranks.get(base)?.max(self.ranks.get(expanded)?))
-        })?;
+        let rank = self
+            .ranks
+            .get(&word)
+            .or_else(|| self.ranks.get(crate::coverage::frequency_head(&word)))
+            .or_else(|| {
+                let (base, suffix) = word.split_at(word.find('\'')?);
+                let expanded = match suffix {
+                    "'m" | "'re" | "'s" => "be",
+                    "'ve" => "have",
+                    "'ll" => "will",
+                    "'d" => "would",
+                    "'t" => "not",
+                    _ => return None,
+                };
+                Some(self.ranks.get(base)?.max(self.ranks.get(expanded)?))
+            })?;
         Some(*rank as u32)
     }
     fn frequency_rank(&self, token: &str) -> Option<usize> {
         let w = token.to_lowercase().replace('’', "'");
         // "don't" is split into "don" + "t" by callers: restore the auxiliary.
-        let stem = w.strip_suffix("n't").or_else(|| w.strip_suffix('n')
-            .filter(|s| matches!(*s, "do" | "does" | "did" | "is" | "are" | "was" | "were"
-                | "has" | "have" | "had" | "could" | "would" | "should")));
+        let stem = w.strip_suffix("n't").or_else(|| {
+            w.strip_suffix('n').filter(|s| {
+                matches!(
+                    *s,
+                    "do" | "does"
+                        | "did"
+                        | "is"
+                        | "are"
+                        | "was"
+                        | "were"
+                        | "has"
+                        | "have"
+                        | "had"
+                        | "could"
+                        | "would"
+                        | "should"
+                )
+            })
+        });
         let basic = crate::coverage::is_function_word(&w).then_some(1);
         [
             Some(w.as_str()),
@@ -962,7 +1161,7 @@ impl Library {
                     return None;
                 }
                 let rank = self.frequency_rank(&lower)?;
-                if rank > 2000 {
+                if rank > SIMPLE_WORDS {
                     return None;
                 }
                 let familiar = forms
@@ -971,36 +1170,160 @@ impl Library {
                     .any(|w| knowledge.familiar.contains(*w));
                 if !familiar {
                     inferred += 1;
-                    blue += usize::from(rank > 1000);
+                    blue += usize::from(rank > crate::study::band_range(0).end);
                 }
                 total += 1;
             }
         }
         Some((
             blue,
-            (100 * inferred as u32).checked_div(total as u32).unwrap_or(100) as _,
+            (100 * inferred as u32)
+                .checked_div(total as u32)
+                .unwrap_or(100) as _,
         ))
+    }
+    /// Tense examples of a word whose meaning shares a variant with `meaning`,
+    /// in teaching order: (tense tag, en, ru, why, meaning).
+    pub(crate) fn tense_examples(&self, word: &str, meaning: &str) -> Result<Vec<TenseExample>> {
+        let wanted: Vec<String> = meaning.split([',', ';']).map(normalize).filter(|v| !v.is_empty()).collect();
+        let mut stmt = self.examples_db.prepare_cached(
+            "SELECT tense,en,ru,why,meaning,kind FROM tense_examples WHERE word=?1 COLLATE NOCASE ORDER BY id")?;
+        let mut rows: Vec<TenseExample> = stmt
+            .query_map([word], |r| Ok(TenseExample {
+                tense: r.get(0)?, en: r.get(1)?, ru: r.get(2)?, why: r.get(3)?, meaning: r.get(4)?, kind: r.get(5)?,
+            }))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .filter(|t| t.meaning.split([',', ';']).map(normalize).any(|v| wanted.contains(&v)))
+            .collect();
+        rows.sort_by_key(|t| TENSE_ORDER.iter().position(|o| *o == t.tense).unwrap_or(usize::MAX));
+        Ok(rows)
+    }
+    /// The tense example a card is showing, found by its English sentence.
+    pub(crate) fn tense_note(&self, word: &str, en: &str) -> Option<TenseExample> {
+        let mut stmt = self.examples_db.prepare_cached(
+            "SELECT tense,en,ru,why,meaning,kind FROM tense_examples WHERE word=?1 COLLATE NOCASE AND en=?2").ok()?;
+        stmt.query_row([word, en], |r| Ok(TenseExample {
+            tense: r.get(0)?, en: r.get(1)?, ru: r.get(2)?, why: r.get(3)?, meaning: r.get(4)?, kind: r.get(5)?,
+        })).ok()
+    }
+    /// After a successful answer the card moves on to another example: the
+    /// authored ones, then one per tense, round and round. The sentence type
+    /// (statement, negative, question) is the one the learner has seen least
+    /// lately compared with KIND_SHARE, so negatives and questions come up
+    /// regularly. A sentence from a video or written by the user is kept.
+    pub fn rotate_example(&self, e: &Entry) -> Result<bool> {
+        let part = (!e.pos.is_empty()).then_some(e.pos.as_str());
+        let mut cycle: Vec<(String, String, String, &'static str)> = self
+            .curated_for_part(&e.word, &e.meaning, part)?
+            .map(|(en, ru)| {
+                let kind = sentence_kind(&en);
+                (en, ru, AUTHORED_CREDIT.to_owned(), kind)
+            })
+            .collect();
+        for t in self.tense_examples(&e.word, &e.meaning)? {
+            let kind = match t.kind.as_str() {
+                "negative" => "negative",
+                "question" => "question",
+                _ => "statement",
+            };
+            cycle.push((t.en, t.ru, TENSE_CREDIT.to_owned(), kind));
+        }
+        let Some(current) = cycle.iter().position(|(en, ..)| *en == e.en) else {
+            return Ok(false);
+        };
+        if cycle.len() < 2 {
+            return Ok(false);
+        }
+        // Candidates in cycle order after the current sentence.
+        let after: Vec<usize> = (1..cycle.len()).map(|i| (current + i) % cycle.len()).collect();
+        let weights: HashMap<String, f64> = self
+            .db
+            .prepare("SELECT kind,weight FROM example_mix")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let total: f64 = weights.values().sum::<f64>() + 1.;
+        let wanted = KIND_SHARE
+            .iter()
+            .filter(|(kind, _)| after.iter().any(|&i| cycle[i].3 == *kind))
+            .max_by(|a, b| {
+                let deficit = |(kind, share): &(&str, f64)| share * total - weights.get(*kind).copied().unwrap_or(0.);
+                deficit(a).total_cmp(&deficit(b))
+            })
+            .map(|(kind, _)| *kind);
+        let of_kind: Vec<usize> = after.iter().copied().filter(|&i| Some(cycle[i].3) == wanted).collect();
+        let turn: i64 = self
+            .db
+            .query_row("SELECT turn FROM example_turns WHERE card=?", [&e.id], |r| r.get(0))
+            .optional()?
+            .unwrap_or(0);
+        // Walk this type's examples in their fixed order, one step per move.
+        let mut ordered: Vec<usize> = (0..cycle.len()).filter(|i| of_kind.contains(i)).collect();
+        if ordered.is_empty() {
+            ordered = after.clone();
+        }
+        let next = ordered[turn.rem_euclid(ordered.len() as i64) as usize];
+        let (en, ru, credit, kind) = &cycle[next];
+        let tx = self.db.unchecked_transaction()?;
+        tx.execute("UPDATE cards SET en=?,ru=?,credit=? WHERE id=?", params![en, ru, credit, e.id])?;
+        tx.execute(
+            "INSERT INTO example_turns(card,turn) VALUES(?,1) ON CONFLICT(card) DO UPDATE SET turn=turn+1",
+            [&e.id],
+        )?;
+        tx.execute("UPDATE example_mix SET weight=weight*?", [KIND_DECAY])?;
+        tx.execute(
+            "INSERT INTO example_mix(kind,weight) VALUES(?,1) ON CONFLICT(kind) DO UPDATE SET weight=weight+1",
+            [kind],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+    /// The read-only bundled dictionary database.
+    pub(crate) fn dictionary_db(&self) -> &Connection {
+        &self.examples_db
     }
     /// Indexed lookup in the bundled SQLite database. Exact spelling wins;
     /// an ambiguous case-insensitive match is not guessed.
-    pub(crate) fn authored_rows(&self, word: &str) -> Result<Vec<(String, String, String, String)>> {
+    pub(crate) fn authored_rows(
+        &self,
+        word: &str,
+    ) -> Result<Vec<(String, String, String, String)>> {
         let mut stmt = self.examples_db.prepare_cached(
             "SELECT word,pos,meaning,en,ru FROM examples WHERE word=?1 COLLATE NOCASE AND source=0 ORDER BY id")?;
-        let rows: Vec<(String, String, String, String, String)> = stmt.query_map([word], |r|
-            Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?.collect::<rusqlite::Result<_>>()?;
+        let rows: Vec<(String, String, String, String, String)> = stmt
+            .query_map([word], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
         let exact = rows.iter().any(|r| r.0 == word);
         let variants: HashSet<&str> = rows.iter().map(|r| r.0.as_str()).collect();
-        if !exact && variants.len() != 1 { return Ok(vec![]); }
-        Ok(rows.into_iter().filter(|r| !exact || r.0 == word)
-            .map(|(_, pos, meaning, en, ru)| (pos, meaning, en, ru)).collect())
+        if !exact && variants.len() != 1 {
+            return Ok(vec![]);
+        }
+        Ok(rows
+            .into_iter()
+            .filter(|r| !exact || r.0 == word)
+            .map(|(_, pos, meaning, en, ru)| (pos, meaning, en, ru))
+            .collect())
     }
-    pub(crate) fn curated(&self, word: &str, meaning: &str) -> Result<std::vec::IntoIter<(String, String)>> {
+    pub(crate) fn curated(
+        &self,
+        word: &str,
+        meaning: &str,
+    ) -> Result<std::vec::IntoIter<(String, String)>> {
         self.curated_for_part(word, meaning, None)
     }
-    pub(crate) fn curated_for_part(&self, word: &str, meaning: &str, part: Option<&str>) -> Result<std::vec::IntoIter<(String, String)>> {
+    pub(crate) fn curated_for_part(
+        &self,
+        word: &str,
+        meaning: &str,
+        part: Option<&str>,
+    ) -> Result<std::vec::IntoIter<(String, String)>> {
         let mut results = Vec::new();
         for (pos, m, en, ru) in self.authored_rows(word)? {
-            if part.is_some_and(|expected| pos != expected) { continue; }
+            if part.is_some_and(|expected| pos != expected) {
+                continue;
+            }
             if normalize(&m) == normalize(meaning)
                 || meaning.split([',', ';']).any(|part| {
                     m.split([',', ';']).any(|candidate| {
@@ -1013,12 +1336,29 @@ impl Library {
         }
         let mut stmt = self.examples_db.prepare_cached(
             "SELECT word,meaning,en,ru,source,pos FROM examples WHERE word=?1 COLLATE NOCASE AND source>0 ORDER BY source,id")?;
-        let pairs = stmt.query_map([word], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,i64>(4)?,r.get::<_,String>(5)?)))?;
+        let pairs = stmt.query_map([word], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, i64>(4)?,
+                r.get::<_, String>(5)?,
+            ))
+        })?;
         for row in pairs {
             let (w, m, en, ru, source, pos) = row?;
-            if part.is_some_and(|expected| !pos.is_empty() && pos != expected) { continue; }
-            if w == word && if source == 1 { meaning.split([',',';']).any(|part| part.trim() == m) } else { normalize(&m) == normalize(meaning) } {
-                results.push((en,ru));
+            if part.is_some_and(|expected| !pos.is_empty() && pos != expected) {
+                continue;
+            }
+            if w == word
+                && if source == 1 {
+                    meaning.split([',', ';']).any(|part| part.trim() == m)
+                } else {
+                    normalize(&m) == normalize(meaning)
+                }
+            {
+                results.push((en, ru));
             }
         }
         Ok(results.into_iter())
@@ -1041,17 +1381,31 @@ impl Library {
         explicit_part: Option<&str>,
     ) -> Result<Vec<(String, String, String, bool)>> {
         let _ = (source, knowledge);
-        let stored_part: Option<String> = self.db.query_row(
-            "SELECT pos FROM dictionary_entries WHERE word=? AND meaning=? AND pos<>''",
-            params![normalize(w), normalize(m)], |r| r.get(0)).optional()?;
-        let part = explicit_part.filter(|s| !s.is_empty()).or(stored_part.as_deref())
+        let stored_part: Option<String> = self
+            .db
+            .query_row(
+                "SELECT pos FROM dictionary_entries WHERE word=? AND meaning=? AND pos<>''",
+                params![normalize(w), normalize(m)],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let part = explicit_part
+            .filter(|s| !s.is_empty())
+            .or(stored_part.as_deref())
             .or_else(|| self.lexicon.sense(w, m).map(|sense| sense.pos.as_str()));
         let mut seen = HashSet::new();
-        Ok(self.curated_for_part(w, m, part)?
+        Ok(self
+            .curated_for_part(w, m, part)?
             .filter(|(en, _)| seen.insert(en.clone()))
             .take(12)
-            .map(|(en, ru)| (en.to_owned(), ru.to_owned(),
-                "VocabularyTrainer · authored example".to_owned(), true))
+            .map(|(en, ru)| {
+                (
+                    en.to_owned(),
+                    ru.to_owned(),
+                    "VocabularyTrainer · authored example".to_owned(),
+                    true,
+                )
+            })
             .collect())
     }
     /// Alternative practice sentences for the same word and meaning,
@@ -1065,7 +1419,13 @@ impl Library {
         part: Option<&str>,
     ) -> Result<Vec<(String, String, String)>> {
         Ok(self
-            .suggest_with_knowledge(word, meaning, context, &WordKnowledge::load(&self.db)?, part)?
+            .suggest_with_knowledge(
+                word,
+                meaning,
+                context,
+                &WordKnowledge::load(&self.db)?,
+                part,
+            )?
             .into_iter()
             .filter(|(en, _, _, _)| en != current)
             .map(|(en, ru, c, _)| (en, ru, c))
@@ -1175,8 +1535,8 @@ impl Library {
         let knowledge = WordKnowledge::load(&self.db)?;
         let mut changed = HashSet::new();
         for mut e in rows {
-            let word_only = normalize(&e.en) == normalize(&e.word)
-                && normalize(&e.ru) == normalize(&e.meaning);
+            let word_only =
+                normalize(&e.en) == normalize(&e.word) && normalize(&e.ru) == normalize(&e.meaning);
             // Authored sentences follow the bundled dictionary: a sentence that
             // is still in it (including one chosen with the arrows) is kept;
             // one from an older dictionary is replaced by the current first
@@ -1201,16 +1561,38 @@ impl Library {
                 )?;
                 let extras: Vec<(String, String)> = tx
                     .prepare("SELECT en,ru FROM lesson_examples WHERE card=? AND credit=?")?
-                    .query_map(params![e.id, AUTHORED_CREDIT], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .query_map(params![e.id, AUTHORED_CREDIT], |r| {
+                        Ok((r.get(0)?, r.get(1)?))
+                    })?
                     .collect::<rusqlite::Result<_>>()?;
                 for (x_en, x_ru) in extras {
                     if !pool.iter().any(|(en, ru)| *en == x_en && *ru == x_ru) {
-                        tx.execute("DELETE FROM lesson_examples WHERE card=? AND en=?", params![e.id, x_en])?;
+                        tx.execute(
+                            "DELETE FROM lesson_examples WHERE card=? AND en=?",
+                            params![e.id, x_en],
+                        )?;
                     }
                 }
                 tx.commit()?;
                 if updated > 0 {
                     changed.insert(e.id);
+                }
+                continue;
+            }
+            // A tense example stays while the dictionary still has it; one that
+            // was removed gives way to the first authored example again.
+            if e.credit == TENSE_CREDIT {
+                if self.tense_note(&e.word, &e.en).is_some() {
+                    continue;
+                }
+                if let Some((en, ru)) = self.curated(&e.word, &e.meaning)?.next() {
+                    let updated = self.db.execute(
+                        "UPDATE cards SET en=?,ru=?,credit=? WHERE id=? AND en=? AND credit=?",
+                        params![en, ru, AUTHORED_CREDIT, e.id, e.en, TENSE_CREDIT],
+                    )?;
+                    if updated > 0 {
+                        changed.insert(e.id);
+                    }
                 }
                 continue;
             }
@@ -1232,7 +1614,10 @@ impl Library {
                 // A failed lookup must not erase a previously useful non-Tatoeba sentence.
                 let replacement_is_word_only = normalize(&e.en) == normalize(&e.word)
                     && normalize(&e.ru) == normalize(&e.meaning);
-                if !word_only && replacement_is_word_only && !old.2.to_lowercase().contains("tatoeba") {
+                if !word_only
+                    && replacement_is_word_only
+                    && !old.2.to_lowercase().contains("tatoeba")
+                {
                     continue;
                 }
                 if (e.en.as_str(), e.ru.as_str(), e.credit.as_str())
@@ -1268,7 +1653,8 @@ impl Library {
             if !path.is_file() {
                 continue;
             }
-            let source = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+            let source =
+                Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
             source.busy_timeout(std::time::Duration::from_secs(3))?;
             if !source.table_exists(None, "study_words")? {
                 continue;
@@ -1323,12 +1709,22 @@ impl Library {
     pub(crate) fn pick_sentence(&self, e: &mut Entry, knowledge: &WordKnowledge) -> Result<()> {
         let word = normalize(&e.word);
         let meaning = normalize(&e.meaning);
-        let stored_part: Option<String> = self.db.query_row(
-            "SELECT pos FROM dictionary_entries WHERE word=? AND meaning=? AND pos<>''",
-            params![word, meaning], |r| r.get(0)).optional()?;
-        let part = (!e.pos.is_empty()).then_some(e.pos.as_str())
+        let stored_part: Option<String> = self
+            .db
+            .query_row(
+                "SELECT pos FROM dictionary_entries WHERE word=? AND meaning=? AND pos<>''",
+                params![word, meaning],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let part = (!e.pos.is_empty())
+            .then_some(e.pos.as_str())
             .or(stored_part.as_deref())
-            .or_else(|| self.lexicon.sense(&word, &meaning).map(|sense| sense.pos.as_str()));
+            .or_else(|| {
+                self.lexicon
+                    .sense(&word, &meaning)
+                    .map(|sense| sense.pos.as_str())
+            });
         if let Some((en, ru)) = self.curated_for_part(&word, &meaning, part)?.next() {
             e.en = en.to_owned();
             e.ru = ru.to_owned();
@@ -1422,6 +1818,33 @@ impl Library {
         Ok((id, !exists))
     }
     pub fn add_dictionary_word(&self, word: &str, meaning: &str) -> Result<(String, bool)> {
+        // An authored meaning (from the dictionary page) brings its own example.
+        let authored = if self.lexicon.sense(word, meaning).is_none() {
+            self.authored_rows(word)?
+                .into_iter()
+                .find(|(_, m, _, _)| normalize(m) == normalize(meaning))
+        } else {
+            None
+        };
+        if let Some((pos, _, en, ru)) = authored {
+            let mut entry = Entry {
+                word: normalize(word),
+                meaning: meaning.into(),
+                pos,
+                en,
+                ru,
+                credit: AUTHORED_CREDIT.into(),
+                ..Default::default()
+            };
+            let added = self.store_word(&mut entry, &WordKnowledge::load(&self.db)?)?;
+            let id = self
+                .rows()?
+                .into_iter()
+                .find(|e| e.word == normalize(word) && normalize(&e.meaning) == normalize(meaning))
+                .context("Saved card unavailable")?
+                .id;
+            return Ok((id, added));
+        }
         if self.lexicon.sense(word, meaning).is_none() {
             let (pos, en, ru): (String, String, String) = self.db.query_row(
                 "SELECT pos,en,ru FROM dictionary_entries WHERE word=? AND meaning=?",
@@ -1614,7 +2037,11 @@ impl Library {
         for e in entries {
             let gloss = normalize(&e.meaning);
             let mut curated = self
-                .curated_for_part(&e.word, &gloss, (!e.pos.is_empty()).then_some(e.pos.as_str()))?
+                .curated_for_part(
+                    &e.word,
+                    &gloss,
+                    (!e.pos.is_empty()).then_some(e.pos.as_str()),
+                )?
                 .filter(|(en, _)| self.support_words(en, &e.word, &knowledge).is_some())
                 .collect::<Vec<_>>();
             let mut primary = e.en.clone();
@@ -1641,14 +2068,20 @@ impl Library {
                 .collect::<Vec<_>>();
             if pairs.len() < 2 {
                 pairs.extend(
-                    self.suggest_with_knowledge(&e.word, &e.meaning, "", &knowledge, (!e.pos.is_empty()).then_some(e.pos.as_str()))?
-                        .into_iter()
-                        .filter(|(en, ru, _, _)| {
-                            self.lexicon.span(en, &e.word, false).is_some()
-                                && self.lexicon.span(ru, &gloss, true).is_some()
-                                && en.split_whitespace().count() <= 12
-                        })
-                        .map(|(en, ru, c, _)| (en, ru, c)),
+                    self.suggest_with_knowledge(
+                        &e.word,
+                        &e.meaning,
+                        "",
+                        &knowledge,
+                        (!e.pos.is_empty()).then_some(e.pos.as_str()),
+                    )?
+                    .into_iter()
+                    .filter(|(en, ru, _, _)| {
+                        self.lexicon.span(en, &e.word, false).is_some()
+                            && self.lexicon.span(ru, &gloss, true).is_some()
+                            && en.split_whitespace().count() <= 12
+                    })
+                    .map(|(en, ru, c, _)| (en, ru, c)),
                 );
             }
             for (en, ru, c) in pairs
@@ -1677,7 +2110,11 @@ impl Library {
             return Ok(());
         }
         let dir = self.model_dir()?;
-        ensure!(dir.join("worker.js").is_file(), "Local translation model not found in {}", dir.display());
+        ensure!(
+            dir.join("worker.js").is_file(),
+            "Local translation model not found in {}",
+            dir.display()
+        );
         self.schedule_translation()
     }
     #[cfg(not(target_os = "android"))]
@@ -1706,7 +2143,9 @@ impl Library {
                 // New work may arrive while a batch is running.
                 for _ in 0..3 {
                     let dictionary: Vec<String> = db
-                        .prepare("SELECT DISTINCT en FROM dictionary_entries WHERE ru='' AND en<>''")?
+                        .prepare(
+                            "SELECT DISTINCT en FROM dictionary_entries WHERE ru='' AND en<>''",
+                        )?
                         .query_map([], |r| r.get(0))?
                         .collect::<rusqlite::Result<_>>()?;
                     let contexts: Vec<String> = db
@@ -1721,10 +2160,16 @@ impl Library {
                     let (dictionary_ru, contexts_ru) = translated.split_at(dictionary.len());
                     let tx = db.unchecked_transaction()?;
                     for (en, ru) in dictionary.iter().zip(dictionary_ru) {
-                        tx.execute("UPDATE dictionary_entries SET ru=? WHERE en=? AND ru=''", params![ru.trim(), en])?;
+                        tx.execute(
+                            "UPDATE dictionary_entries SET ru=? WHERE en=? AND ru=''",
+                            params![ru.trim(), en],
+                        )?;
                     }
                     for (en, ru) in contexts.iter().zip(contexts_ru) {
-                        tx.execute("INSERT OR IGNORE INTO video_translations VALUES(?,?)", params![en, ru.trim()])?;
+                        tx.execute(
+                            "INSERT OR IGNORE INTO video_translations VALUES(?,?)",
+                            params![en, ru.trim()],
+                        )?;
                     }
                     tx.commit()?;
                     wrote = true;
@@ -1808,7 +2253,9 @@ impl Library {
     /// as Card information (legacy types inferred from history).
     pub fn lapses(&self, id: &str, reverse: bool) -> Result<i64> {
         Ok(crate::statistics::lapses_by_key(&self.db)?
-            .get(&format!("{id}:{}", u8::from(reverse))).copied().unwrap_or(0))
+            .get(&format!("{id}:{}", u8::from(reverse)))
+            .copied()
+            .unwrap_or(0))
     }
     /// Anki's leech rule: the 8th lapse, then every 4 more (8, 12, 16…).
     pub fn is_new_leech(lapses: i64) -> bool {
@@ -1818,9 +2265,12 @@ impl Library {
     /// id, word, meaning, lapses, paused.
     pub fn leeches(&self) -> Result<Vec<Leech>> {
         let lapses = crate::statistics::lapses_by_key(&self.db)?;
-        let mut cards: HashMap<String, (String, String, bool)> = self.db
+        let mut cards: HashMap<String, (String, String, bool)> = self
+            .db
             .prepare("SELECT id,word,meaning,priority<0 FROM cards")?
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get(2)?, r.get(3)?))))?
+            .query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get(2)?, r.get(3)?)))
+            })?
             .collect::<rusqlite::Result<_>>()?;
         let mut out: Vec<Leech> = lapses
             .into_iter()
@@ -1863,8 +2313,24 @@ impl Library {
             }
         }
     }
+    /// Put a sense at the front of the new-card queue, adding it first if needed.
+    pub fn study_first(&self, word: &str, meaning: &str) -> Result<String> {
+        let existing: Option<String> = self
+            .db
+            .query_row("SELECT id FROM cards WHERE word=? AND meaning=?", params![normalize(word), normalize(meaning)], |r| r.get(0))
+            .optional()?;
+        let id = match existing {
+            Some(id) => id,
+            None => self.add_dictionary_word(word, meaning)?.0,
+        };
+        self.set_priority(&id, 1)?;
+        Ok(id)
+    }
     pub fn set_priority(&self, id: &str, priority: i8) -> Result<()> {
-        self.db.execute("UPDATE cards SET priority=? WHERE id=?", params![priority, id])?;
+        self.db.execute(
+            "UPDATE cards SET priority=? WHERE id=?",
+            params![priority, id],
+        )?;
         Ok(())
     }
     /// One FSRSItem per studied card and direction, in chronological order.
@@ -1940,7 +2406,9 @@ impl Library {
             "SELECT max(coalesce((SELECT updated_at FROM fsrs_weights WHERE id=1),0),attempted_at),
                     max(coalesce((SELECT reviews FROM fsrs_weights WHERE id=1),0),attempted_items)
              FROM fsrs_options WHERE id=1",
-            [], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
         let now = Utc::now().timestamp();
         if total - last_total < MIN_NEW_REVIEWS || now - last_at < MIN_INTERVAL_SECS {
             return Ok(false);
@@ -1956,8 +2424,13 @@ impl Library {
         let better = candidate.log_loss < current.log_loss;
         let result = format!(
             "{}: log loss {:.4} to {:.4}",
-            if better { "updated" } else { "kept current weights" },
-            current.log_loss, candidate.log_loss
+            if better {
+                "updated"
+            } else {
+                "kept current weights"
+            },
+            current.log_loss,
+            candidate.log_loss
         );
         db.execute(
             "UPDATE fsrs_options SET attempted_at=?,attempted_items=?,result=? WHERE id=1",
@@ -1976,15 +2449,26 @@ impl Library {
     /// Settings summary: personal weights on/off, review count they were
     /// trained on, and the last optimizer result.
     pub fn fsrs_status(&self) -> Result<(bool, Option<i64>, String)> {
-        let trained: Option<i64> = self.db
-            .query_row("SELECT reviews FROM fsrs_weights WHERE id=1", [], |r| r.get(0))
+        let trained: Option<i64> = self
+            .db
+            .query_row("SELECT reviews FROM fsrs_weights WHERE id=1", [], |r| {
+                r.get(0)
+            })
             .optional()?;
         let (on, result): (bool, String) = self.db.query_row(
-            "SELECT personalize,result FROM fsrs_options WHERE id=1", [], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        Ok((on, trained.filter(|_| !load_weights(&self.db).is_empty()), result))
+            "SELECT personalize,result FROM fsrs_options WHERE id=1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok((
+            on,
+            trained.filter(|_| !load_weights(&self.db).is_empty()),
+            result,
+        ))
     }
     pub fn set_personalized(&self, on: bool) -> Result<()> {
-        self.db.execute("UPDATE fsrs_options SET personalize=? WHERE id=1", [on])?;
+        self.db
+            .execute("UPDATE fsrs_options SET personalize=? WHERE id=1", [on])?;
         recompute_memory(&self.db)
     }
     pub fn record_view(&self, id: &str, reverse: bool) -> Result<i64> {
@@ -1997,12 +2481,14 @@ impl Library {
     pub fn grade(&self, e: &Entry, rating: Rating, hinted: bool) -> Result<()> {
         self.grade_timed(e, rating, hinted, None)
     }
+    /// Grade a card; `timing` is the attentive answer time (timing.rs), kept in
+    /// the review log. duration_ms stays the Anki-style answer time (≤ 60 s).
     pub fn grade_timed(
         &self,
         e: &Entry,
         rating: Rating,
         hinted: bool,
-        duration_ms: Option<u64>,
+        timing: Option<&crate::timing::Timing>,
     ) -> Result<()> {
         migrate_schedules(&self.db)?;
         let weights = load_weights(&self.db);
@@ -2023,6 +2509,21 @@ impl Library {
             "reverse_reviews"
         } else {
             "reviews"
+        };
+        let old_row: Option<(Option<String>, i64, i64)> = if reverse {
+            tx.query_row(
+                "SELECT schedule,due,reviews FROM reverse_study WHERE card=?",
+                [&e.id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?
+        } else {
+            let row: (String, i64, i64) = tx.query_row(
+                "SELECT schedule,due,reviews FROM cards WHERE id=?",
+                [&e.id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            Some((Some(row.0), row.1, row.2))
         };
         let json: Option<String> = if reverse {
             tx.execute(
@@ -2073,8 +2574,9 @@ impl Library {
         let seed = format!("{}:{}:{rating:?}", e.id, now.timestamp());
         let (memory, due, mut log) =
             schedule_review(&fsrs, state, now, rating, hinted, retention, &seed)?;
-        if let Some(ms) = duration_ms {
-            log["duration_ms"] = ms.min(60_000).into();
+        if let Some(t) = timing {
+            log["duration_ms"] = t.active_ms.min(60_000).into();
+            log["timing"] = t.to_json();
         }
         let previous_ms: i64 = tx.query_row(&format!("SELECT coalesce(max(coalesce(json_extract(log,'$.reviewed_ms'),reviewed*1000)),0) FROM {history} WHERE card=?"), [&e.id], |r| r.get(0))?;
         log["reviewed_ms"] = now.timestamp_millis().max(previous_ms + 1).into();
@@ -2085,9 +2587,11 @@ impl Library {
             )? == 1,
             "Card already reviewed or paused"
         );
+        let event: String = tx.query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))?;
         tx.execute(
-            &format!("INSERT INTO {history} VALUES(lower(hex(randomblob(16))),?,?,?,?,?)"),
+            &format!("INSERT INTO {history} VALUES(?,?,?,?,?,?)"),
             params![
+                event,
                 e.id,
                 rating.label(),
                 now.timestamp(),
@@ -2095,14 +2599,142 @@ impl Library {
                 serde_json::to_string(&log)?
             ],
         )?;
+        let reverse_existed = old_row.is_some();
+        let (old_schedule, old_due, old_reviews) = old_row.unwrap_or((None, 0, 0));
+        tx.execute("INSERT INTO last_grade_undo VALUES(1,?,?,?,?,?,?,?,?)
+            ON CONFLICT(id) DO UPDATE SET card=excluded.card,reverse=excluded.reverse,event=excluded.event,
+            old_schedule=excluded.old_schedule,old_due=excluded.old_due,old_reviews=excluded.old_reviews,
+            reverse_existed=excluded.reverse_existed,created=excluded.created",
+            params![e.id, reverse, event, old_schedule, old_due, old_reviews,
+                i64::from(reverse_existed), now.timestamp()])?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Whether the latest Study answer can still be undone (ten minutes,
+    /// and only until the next sync).
+    pub fn can_undo_grade(&self) -> Result<bool> {
+        Ok(self.db.query_row("SELECT EXISTS(SELECT 1 FROM last_grade_undo WHERE id=1 AND created>=?)",
+            [Utc::now().timestamp()-600], |r| r.get(0))?)
+    }
+
+    /// Undo the most recent word grade. Returns an error if its event or card
+    /// state changed (including by sync) rather than risking deleting newer data.
+    pub fn undo_last_grade(&self) -> Result<(String, bool)> {
+        let tx = self.db.unchecked_transaction()?;
+        let row: Option<(String,bool,String,Option<String>,i64,i64,bool,i64)> = tx.query_row(
+            "SELECT card,reverse,event,old_schedule,old_due,old_reviews,reverse_existed,created FROM last_grade_undo WHERE id=1",
+            [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get::<_,i64>(6)?!=0,r.get(7)?))).optional()?;
+        let (card, reverse, event, schedule, due, reviews, existed, created) =
+            row.context("No recent grade to undo")?;
+        ensure!(
+            Utc::now().timestamp() - created <= 600,
+            "Undo period has expired"
+        );
+        let (table, key) = if reverse {
+            ("reverse_study", "card")
+        } else {
+            ("cards", "id")
+        };
+        let history = if reverse {
+            "reverse_reviews"
+        } else {
+            "reviews"
+        };
+        let current: (i64, i64) = tx.query_row(
+            &format!("SELECT reviews,due FROM {table} WHERE {key}=?"),
+            [&card],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        ensure!(
+            current.0 == reviews + 1,
+            "Card has changed; grade cannot be undone"
+        );
+        let count: i64 = tx.query_row(
+            &format!("SELECT count(*) FROM {history} WHERE id=? AND card=? AND due=?"),
+            params![event, card, current.1],
+            |r| r.get(0),
+        )?;
+        ensure!(count == 1, "Grade event has changed; cannot undo");
+        tx.execute(
+            &format!("DELETE FROM {history} WHERE id=? AND card=?"),
+            params![event, card],
+        )?;
+        if reverse && !existed {
+            tx.execute(
+                "DELETE FROM reverse_study WHERE card=? AND reviews=1",
+                [&card],
+            )?;
+        } else {
+            tx.execute(
+                &format!("UPDATE {table} SET schedule=?,due=?,reviews=? WHERE {key}=?"),
+                params![schedule, due, reviews, card],
+            )?;
+        }
+        tx.execute("DELETE FROM last_grade_undo WHERE id=1", [])?;
+        tx.commit()?;
+        Ok((card, reverse))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn last_grade_undo_restores_forward_and_reverse_state() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("vt-undo-{}", std::process::id()));
+        let lib = Library::open(&root)?;
+        lib.save(&Entry {
+            word: "undoable".into(),
+            meaning: "отменяемый".into(),
+            en: "A test.".into(),
+            ru: "Тест.".into(),
+            ..Default::default()
+        })?;
+        let card = lib
+            .rows()?
+            .into_iter()
+            .find(|e| e.word == "undoable")
+            .unwrap();
+        let before: (String, i64, i64) = lib.db.query_row(
+            "SELECT schedule,due,reviews FROM cards WHERE id=?",
+            [&card.id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        lib.grade(&card, Rating::Good, false)?;
+        assert!(lib.can_undo_grade()?);
+        lib.undo_last_grade()?;
+        let after: (String, i64, i64) = lib.db.query_row(
+            "SELECT schedule,due,reviews FROM cards WHERE id=?",
+            [&card.id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        assert_eq!(after, before);
+        let n: i64 = lib.db.query_row(
+            "SELECT count(*) FROM reviews WHERE card=?",
+            [&card.id],
+            |r| r.get(0),
+        )?;
+        assert_eq!(n, 0);
+        lib.db
+            .execute("UPDATE presentation_settings SET reverse=1", [])?;
+        let reverse_card = lib.rows()?.into_iter().find(|e| e.id == card.id).unwrap();
+        lib.grade(&reverse_card, Rating::Again, true)?;
+        lib.undo_last_grade()?;
+        let n: i64 = lib.db.query_row(
+            "SELECT count(*) FROM reverse_study WHERE card=?",
+            [&card.id],
+            |r| r.get(0),
+        )?;
+        assert_eq!(
+            n, 0,
+            "undo removes a direction row created only by the reverted grade"
+        );
+        assert!(!lib.can_undo_grade()?);
+        drop(lib);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
     #[test]
     fn manual_word_uses_a_matching_example_without_overwriting_user_text() -> Result<()> {
         let root = std::env::temp_dir().join(format!("vt-manual-example-{}", std::process::id()));
@@ -2112,16 +2744,30 @@ mod tests {
         assert_eq!(first.en, "Email is a convenient means of communication.");
         let (other, _) = lib.add_manual_word("adult", "взрослый", "adjective", "", "")?;
         let adjective = lib.rows()?.into_iter().find(|e| e.id == other).unwrap();
-        assert_eq!(adjective.en, "The clinic has a separate entrance for adult patients.");
-        let (custom, _) = lib.add_manual_word("way", "способ", "noun", "My own way.", "Мой способ.")?;
+        assert_eq!(
+            adjective.en,
+            "The clinic has a separate entrance for adult patients."
+        );
+        let (custom, _) =
+            lib.add_manual_word("way", "способ", "noun", "My own way.", "Мой способ.")?;
         let (same, added) = lib.add_manual_word("way", "способ", "noun", "", "")?;
         assert!(!added);
         assert_eq!(same, custom);
-        assert_eq!(lib.rows()?.into_iter().find(|e| e.id == custom).unwrap().en, "My own way.");
-        let (unknown, _) = lib.add_manual_word("means", "неизвестное тестовое значение", "noun", "", "")?;
+        assert_eq!(
+            lib.rows()?.into_iter().find(|e| e.id == custom).unwrap().en,
+            "My own way."
+        );
+        let (unknown, _) =
+            lib.add_manual_word("means", "неизвестное тестовое значение", "noun", "", "")?;
         let pending = lib.rows()?.into_iter().find(|e| e.id == unknown).unwrap();
-        assert_eq!((pending.en.as_str(), pending.ru.as_str()), ("means", "неизвестное тестовое значение"));
-        assert!(lib.curated("think", "думать")?.any(|(en, _)| en == "I think this route is faster by bus."));
+        assert_eq!(
+            (pending.en.as_str(), pending.ru.as_str()),
+            ("means", "неизвестное тестовое значение")
+        );
+        assert!(
+            lib.curated("think", "думать")?
+                .any(|(en, _)| en == "I think this route is faster by bus.")
+        );
         drop(lib);
         std::fs::remove_dir_all(root)?;
         Ok(())
@@ -2130,36 +2776,70 @@ mod tests {
     fn refresh_does_not_replace_existing_sentence_with_bare_word() -> Result<()> {
         let root = std::env::temp_dir().join(format!("vt-keep-sentence-{}", std::process::id()));
         let lib = Library::open(&root)?;
-        lib.save(&Entry { word: "means".into(), meaning: "неизвестное значение".into(),
-            en: "An exceptionally uncommon means exists.".into(), ru: "Существует необычный способ.".into(),
-            credit: "VocabularyTrainer · authored example".into(), ..Default::default() })?;
+        lib.save(&Entry {
+            word: "means".into(),
+            meaning: "неизвестное значение".into(),
+            en: "An exceptionally uncommon means exists.".into(),
+            ru: "Существует необычный способ.".into(),
+            credit: "VocabularyTrainer · authored example".into(),
+            ..Default::default()
+        })?;
         let before = lib.rows()?.into_iter().find(|e| e.word == "means").unwrap();
         lib.refresh_dictionary()?;
         let after = lib.rows()?.into_iter().find(|e| e.word == "means").unwrap();
         assert_eq!((&after.en, &after.ru), (&before.en, &before.ru));
-        assert_eq!((&after.id, after.due, after.reviews), (&before.id, before.due, before.reviews));
+        assert_eq!(
+            (&after.id, after.due, after.reviews),
+            (&before.id, before.due, before.reviews)
+        );
         drop(lib);
         std::fs::remove_dir_all(root)?;
         Ok(())
     }
     #[test]
     fn saved_word_only_cards_find_examples_for_their_exact_meanings() -> Result<()> {
-        let root = std::env::temp_dir().join(format!("vt-word-pairs-repair-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("vt-word-pairs-repair-{}", std::process::id()));
         let lib = Library::open(&root)?;
-        let cases = [("baby", "ребенок"), ("actually", "действительно"), ("use", "прок"),
-            ("while", "время"), ("point", "пункт"), ("afraid", "бояться"), ("quite", "вполне"),
-            ("hurt", "ранить"), ("fight", "бороться"), ("rest", "отдохнуть"), ("cut", "порез"),
-            ("trouble", "беда"), ("front", "перед"), ("along", "вместе")];
+        let cases = [
+            ("baby", "ребенок"),
+            ("actually", "действительно"),
+            ("use", "прок"),
+            ("while", "время"),
+            ("point", "пункт"),
+            ("afraid", "бояться"),
+            ("quite", "вполне"),
+            ("hurt", "ранить"),
+            ("fight", "бороться"),
+            ("rest", "отдохнуть"),
+            ("cut", "порез"),
+            ("trouble", "беда"),
+            ("front", "перед"),
+            ("along", "вместе"),
+        ];
         for (word, meaning) in cases {
-            lib.save(&Entry { word: word.into(), meaning: meaning.into(), en: word.into(), ru: meaning.into(), ..Default::default() })?;
+            lib.save(&Entry {
+                word: word.into(),
+                meaning: meaning.into(),
+                en: word.into(),
+                ru: meaning.into(),
+                ..Default::default()
+            })?;
         }
-        let before: std::collections::HashMap<_, _> = lib.rows()?.into_iter().map(|e| (e.word, (e.id, e.due, e.reviews))).collect();
+        let before: std::collections::HashMap<_, _> = lib
+            .rows()?
+            .into_iter()
+            .map(|e| (e.word, (e.id, e.due, e.reviews)))
+            .collect();
         lib.refresh_dictionary()?;
         let after = lib.rows()?;
         for e in &after {
             assert_ne!(e.en, e.word, "{}", e.word);
             assert_ne!(e.ru, e.meaning, "{}", e.word);
-            assert_eq!((&e.id, e.due, e.reviews), (&before[&e.word].0, before[&e.word].1, before[&e.word].2));
+            assert_eq!(
+                (&e.id, e.due, e.reviews),
+                (&before[&e.word].0, before[&e.word].1, before[&e.word].2)
+            );
         }
         assert_eq!(after.len(), cases.len());
         drop(lib);
@@ -2171,8 +2851,11 @@ mod tests {
         let root = std::env::temp_dir().join(format!("vt-means-example-{}", std::process::id()));
         let lib = Library::open(&root)?;
         lib.save(&Entry {
-            word: "means".into(), meaning: "способ".into(),
-            en: "means".into(), ru: "способ".into(), ..Default::default()
+            word: "means".into(),
+            meaning: "способ".into(),
+            en: "means".into(),
+            ru: "способ".into(),
+            ..Default::default()
         })?;
         let before = lib.rows()?.into_iter().find(|e| e.word == "means").unwrap();
         let id = before.id.clone();
@@ -2180,7 +2863,10 @@ mod tests {
         let after = lib.rows()?.into_iter().find(|e| e.id == id).unwrap();
         assert_eq!(after.en, "Email is a convenient means of communication.");
         assert_eq!(after.ru, "Электронная почта — удобный способ общения.");
-        assert_eq!((after.id, after.due, after.reviews), (before.id, before.due, before.reviews));
+        assert_eq!(
+            (after.id, after.due, after.reviews),
+            (before.id, before.due, before.reviews)
+        );
         let alts = lib.example_alts("means", "способ", "", &after.en, Some("noun"))?;
         assert!(alts.iter().any(|(en, _, _)| en.contains("bus")));
         drop(lib);
@@ -2191,12 +2877,28 @@ mod tests {
     fn sqlite_examples_cover_tsv_and_use_index() -> Result<()> {
         let root = std::env::temp_dir().join(format!("vt-sqlite-examples-{}", std::process::id()));
         let lib = Library::open(&root)?;
-        let count: i64 = lib.examples_db.query_row("SELECT count(*) FROM examples WHERE source=0", [], |r| r.get(0))?;
-        assert_eq!(count as usize, include_str!("../tests/fixtures/authored-examples.tsv").lines().count());
-        let plan: String = lib.examples_db.query_row("EXPLAIN QUERY PLAN SELECT word FROM examples WHERE word=? COLLATE NOCASE AND source=0", ["know"], |r| r.get(3))?;
+        let count: i64 =
+            lib.examples_db
+                .query_row("SELECT count(*) FROM examples WHERE source=0", [], |r| {
+                    r.get(0)
+                })?;
+        assert_eq!(
+            count as usize,
+            include_str!("../tests/fixtures/authored-examples.tsv")
+                .lines()
+                .count()
+        );
+        let plan: String = lib.examples_db.query_row(
+            "EXPLAIN QUERY PLAN SELECT word FROM examples WHERE word=? COLLATE NOCASE AND source=0",
+            ["know"],
+            |r| r.get(3),
+        )?;
         assert!(plan.contains("examples_word"), "{plan}");
         assert!(lib.examples_db.execute("DELETE FROM examples", []).is_err());
-        assert_eq!(lib.authored_rows("cctv")?[0].2, "The shop uses CCTV to deter theft.");
+        assert_eq!(
+            lib.authored_rows("cctv")?[0].2,
+            "The shop uses CCTV to deter theft."
+        );
         drop(lib);
         std::fs::remove_dir_all(root)?;
         Ok(())
@@ -2204,34 +2906,96 @@ mod tests {
     #[test]
     fn ten_thousand_database_expands_without_changing_review_history() -> Result<()> {
         let db = Connection::open_in_memory()?;
-        let old = include_str!("schema.sql").replace("BETWEEN 1 AND 11000", "BETWEEN 1 AND 10000");
+        let old = include_str!("schema.sql").replace("BETWEEN 1 AND 20000", "BETWEEN 1 AND 10000");
         db.execute_batch(&old)?;
         db.execute("INSERT INTO cards VALUES('test','work','работать',107,0,'I work here.','Я здесь работаю.','','{}',123,1)", [])?;
-        db.execute("INSERT INTO reviews VALUES('event','test','Good',100,123,'{}')", [])?;
-        db.execute("INSERT INTO discovery_answers VALUES('work',0,1,107,100)", [])?;
+        db.execute(
+            "INSERT INTO reviews VALUES('event','test','Good',100,123,'{}')",
+            [],
+        )?;
+        db.execute(
+            "INSERT INTO discovery_answers VALUES('work',0,1,107,100)",
+            [],
+        )?;
         migrate_word_goal(&db)?;
-        let (rank, due, reviews): (i64, i64, i64) = db.query_row("SELECT rank,due,reviews FROM cards WHERE id='test'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-        assert_eq!(rank, crate::coverage::frequency_position("work").unwrap() as i64);
+        let (rank, due, reviews): (i64, i64, i64) = db.query_row(
+            "SELECT rank,due,reviews FROM cards WHERE id='test'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        assert_eq!(
+            rank,
+            crate::coverage::frequency_position("work").unwrap() as i64
+        );
         assert_eq!((due, reviews), (123, 1));
-        assert_eq!(db.query_row("SELECT count(*) FROM reviews WHERE id='event'", [], |r| r.get::<_, i64>(0))?, 1);
-        db.execute("INSERT INTO discovery_answers VALUES('example',0,0,10451,1)", [])?;
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM reviews WHERE id='event'", [], |r| r
+                .get::<_, i64>(
+                0
+            ))?,
+            1
+        );
+        db.execute(
+            "INSERT INTO discovery_answers VALUES('example',0,0,10451,1)",
+            [],
+        )?;
         Ok(())
     }
     #[test]
     fn older_frequency_database_migrates_without_losing_progress() -> Result<()> {
         let db = Connection::open_in_memory()?;
         let old = include_str!("schema.sql")
-            .replace("1000,2000,3000,4000,5000,6000,7000,8000,9000,10000", "1000,2000,3000,4000,5000")
-            .replace("BETWEEN 1 AND 11000", "BETWEEN 1 AND 5000");
+            .replace(
+                "1000,2000,3000,4000,5000,6000,7000,8000,9000,10000,11000,12000,13000,14000,15000,16000,17000,18000,19000,20000",
+                "1000,2000,3000,4000,5000",
+            )
+            .replace("BETWEEN 1 AND 20000", "BETWEEN 1 AND 5000");
         db.execute_batch(&old)?;
-        db.execute("INSERT INTO discovery_answers VALUES('worked',0,1,656,123)", [])?;
+        db.execute(
+            "INSERT INTO discovery_answers VALUES('worked',0,1,656,123)",
+            [],
+        )?;
         migrate_word_goal(&db)?;
-        let (rank, checked): (i64, i64) = db.query_row("SELECT rank,checked_at FROM discovery_answers WHERE word='worked'", [], |r| Ok((r.get(0)?,r.get(1)?)))?;
-        assert_eq!(rank, crate::coverage::frequency_position("work").unwrap() as i64);
+        let (rank, checked): (i64, i64) = db.query_row(
+            "SELECT rank,checked_at FROM discovery_answers WHERE word='worked'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        assert_eq!(
+            rank,
+            crate::coverage::frequency_position("work").unwrap() as i64
+        );
         assert_eq!(checked, 123);
-        db.execute("INSERT INTO discovery_answers VALUES('example',0,0,10451,1)", [])?;
+        db.execute(
+            "INSERT INTO discovery_answers VALUES('example',0,0,10451,1)",
+            [],
+        )?;
         db.execute("UPDATE presentation_settings SET frequency_goal=10000", [])?;
         assert!(db.prepare("SELECT * FROM study_cards").is_ok());
+        Ok(())
+    }
+    #[test]
+    fn learn_ahead_setting_is_persisted_and_defaults_to_strict() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("vt-learn-ahead-{}", std::process::id()));
+        let lib = Library::open(&root)?;
+        let current: i64 = lib.db.query_row(
+            "SELECT learn_ahead FROM study_settings WHERE id=1",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(current, 0);
+        lib.db
+            .execute("UPDATE study_settings SET learn_ahead=300 WHERE id=1", [])?;
+        drop(lib);
+        let reopened = Library::open(&root)?;
+        let stored: i64 = reopened.db.query_row(
+            "SELECT learn_ahead FROM study_settings WHERE id=1",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(stored, 300);
+        drop(reopened);
+        std::fs::remove_dir_all(root)?;
         Ok(())
     }
     #[test]
@@ -2266,7 +3030,11 @@ mod tests {
         let meaning = lib.lexicon.lookup("avoid")[0].1.clone();
         assert!(lib.toggle_study("avoid", &meaning)?);
         let state = || -> Result<(i64, i64)> {
-            Ok(lib.db.query_row("SELECT count(*),min(priority) FROM cards", [], |r| Ok((r.get(0)?, r.get(1)?)))?)
+            Ok(lib
+                .db
+                .query_row("SELECT count(*),min(priority) FROM cards", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })?)
         };
         assert_eq!(state()?, (1, 0));
         assert!(!lib.toggle_study("avoid", &meaning)?);
@@ -2311,10 +3079,59 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn a_card_walks_through_its_examples_and_tenses() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("vt-tense-cycle-{}", std::process::id()));
+        let lib = Library::open(&root)?;
+        let tenses = lib.tense_examples("know", "знать")?;
+        assert!(tenses.len() >= 3, "tense examples for know");
+        let anchors: Vec<_> = lib.curated_for_part("know", "знать", Some("verb"))?.collect();
+        lib.toggle_study("know", "знать")?;
+        let mut seen = vec![];
+        let rounds = 6 * (anchors.len() + tenses.len());
+        for _ in 0..rounds {
+            let card = lib.rows()?.into_iter().find(|e| e.word == "know").unwrap();
+            seen.push(card.en.clone());
+            assert!(lib.rotate_example(&card)?);
+        }
+        // Every authored and tense sentence comes up.
+        assert!(tenses.iter().all(|t| seen.contains(&t.en)));
+        assert!(anchors.iter().all(|(en, _)| seen.contains(en)));
+        // Negatives and questions come up in about their share when the card has them.
+        for kind in ["negative", "question"] {
+            if tenses.iter().any(|t| t.kind == kind) {
+                let share = seen.iter().filter(|en| sentence_kind(en) == kind).count() as f64 / rounds as f64;
+                assert!((0.1..0.35).contains(&share), "{kind}: {share}");
+            }
+        }
+        // A tense sentence survives reopening the library.
+        let card = lib.rows()?.into_iter().find(|e| e.word == "know").unwrap();
+        lib.db.execute("UPDATE cards SET en=?,ru=?,credit=? WHERE id=?", params![tenses[0].en, tenses[0].ru, TENSE_CREDIT, card.id])?;
+        drop(lib);
+        let lib = Library::open(&root)?;
+        let card = lib.rows()?.into_iter().find(|e| e.word == "know").unwrap();
+        assert_eq!(card.en, tenses[0].en);
+        let note = lib.tense_note("know", &tenses[0].en).unwrap();
+        assert!(!note.why.is_empty() && !tense_name(&note.tense).is_empty());
+        // A sentence from a video is kept.
+        let card = lib.rows()?.into_iter().find(|e| e.word == "know").unwrap();
+        lib.db.execute("UPDATE cards SET en='I know this street from the film.',ru='Я знаю эту улицу по фильму.' WHERE id=?", [&card.id])?;
+        let card = lib.rows()?.into_iter().find(|e| e.word == "know").unwrap();
+        assert!(!lib.rotate_example(&card)?);
+        drop(lib);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+    #[test]
+    fn simple_words_are_levels_a1_to_b1() {
+        let levels = include_str!("../assets/frequency-levels.tsv");
+        let simple = levels.lines().take_while(|l| l.ends_with("\ta1") || l.ends_with("\ta2") || l.ends_with("\tb1")).count();
+        assert_eq!(simple, SIMPLE_WORDS);
+    }
+    #[test]
     fn simple_vocabulary_in_drills_and_word_cards() -> Result<()> {
         let root = std::env::temp_dir().join(format!("vt-common-{}", std::process::id()));
         let lib = Library::open(&root)?;
-        let old = "Her former friends now avoid her";
+        let old = "Her old friends now avoid her";
         let knowledge = WordKnowledge::default();
         assert!(lib.support_words(old, "avoid", &knowledge).is_some());
         assert_eq!(
@@ -2325,7 +3142,7 @@ mod tests {
             word: "avoid".into(),
             meaning: "избегать".into(),
             en: old.into(),
-            ru: "Ее бывшие друзья теперь избегают ее".into(),
+            ru: "Ее старые друзья теперь избегают ее".into(),
             credit: DICTIONARY_CREDIT.into(),
             ..Default::default()
         })?;
@@ -2362,10 +3179,13 @@ mod tests {
         let rare: std::collections::BTreeSet<_> = sentences
             .flat_map(|s| s.split(|c: char| !c.is_alphabetic()))
             .filter(|s| !s.is_empty())
-            .filter(|s| !(s.starts_with(char::is_uppercase) && lib.frequency_rank(&s.to_lowercase()).is_none()))
-            .filter(|s| lib.frequency_rank(s).unwrap_or(usize::MAX) > 3000)
+            .filter(|s| {
+                !(s.starts_with(char::is_uppercase)
+                    && lib.frequency_rank(&s.to_lowercase()).is_none())
+            })
+            .filter(|s| lib.frequency_rank(s).unwrap_or(usize::MAX) > 2000)
             .collect();
-        assert!(rare.is_empty(), "Outside the top 3,000: {rare:?}");
+        assert!(rare.is_empty(), "Outside the top 2,000: {rare:?}");
         drop(lib);
         std::fs::remove_dir_all(root)?;
         Ok(())
@@ -2457,17 +3277,30 @@ mod tests {
     fn old_authored_sentences_move_to_the_dictionary_and_chosen_ones_stay() -> Result<()> {
         let root = std::env::temp_dir().join(format!("vt-authored-migrate-{}", std::process::id()));
         let lib = Library::open(&root)?;
-        lib.save(&Entry { word: "means".into(), meaning: "способ".into(),
-            en: "An old, loosely translated sentence.".into(), ru: "Старая вольная фраза.".into(),
-            credit: AUTHORED_CREDIT.into(), ..Default::default() })?;
+        lib.save(&Entry {
+            word: "means".into(),
+            meaning: "способ".into(),
+            en: "An old, loosely translated sentence.".into(),
+            ru: "Старая вольная фраза.".into(),
+            credit: AUTHORED_CREDIT.into(),
+            ..Default::default()
+        })?;
         let before = lib.rows()?.remove(0);
         lib.refresh_dictionary()?;
         let after = lib.rows()?.remove(0);
         assert_eq!(after.en, "Email is a convenient means of communication.");
-        assert_eq!((&after.id, after.due, after.reviews), (&before.id, before.due, before.reviews));
+        assert_eq!(
+            (&after.id, after.due, after.reviews),
+            (&before.id, before.due, before.reviews)
+        );
         // A dictionary sentence chosen with the arrows survives later refreshes.
-        let alt = lib.example_alts("means", "способ", "", &after.en, Some("noun"))?.remove(0);
-        lib.db.execute("UPDATE cards SET en=?,ru=? WHERE id=?", params![alt.0, alt.1, after.id])?;
+        let alt = lib
+            .example_alts("means", "способ", "", &after.en, Some("noun"))?
+            .remove(0);
+        lib.db.execute(
+            "UPDATE cards SET en=?,ru=? WHERE id=?",
+            params![alt.0, alt.1, after.id],
+        )?;
         lib.refresh_dictionary()?;
         assert_eq!(lib.rows()?.remove(0).en, alt.0);
         drop(lib);
@@ -2499,9 +3332,18 @@ mod tests {
     fn leeches_count_only_lapses_of_learned_cards() -> Result<()> {
         let root = std::env::temp_dir().join(format!("vt-leeches-{}", std::process::id()));
         let lib = Library::open(&root)?;
-        lib.db.execute("UPDATE study_settings SET daily_limit=9999,new_limit=9999", [])?;
+        lib.db.execute(
+            "UPDATE study_settings SET daily_limit=9999,new_limit=9999",
+            [],
+        )?;
         for word in ["struggle", "lapse"] {
-            lib.save(&Entry { word: word.into(), meaning: "test".into(), en: "en".into(), ru: "ru".into(), ..Default::default() })?;
+            lib.save(&Entry {
+                word: word.into(),
+                meaning: "test".into(),
+                en: "en".into(),
+                ru: "ru".into(),
+                ..Default::default()
+            })?;
         }
         let grade = |word: &str, rating: Rating| -> Result<()> {
             let card = lib.rows()?.into_iter().find(|e| e.word == word).unwrap();
@@ -2516,13 +3358,26 @@ mod tests {
             grade("lapse", Rating::Again)?;
             grade("lapse", Rating::Again)?; // a failed relearning step is not another lapse
             grade("lapse", Rating::Good)?;
-            let id = lib.rows()?.into_iter().find(|e| e.word == "lapse").unwrap().id;
+            let id = lib
+                .rows()?
+                .into_iter()
+                .find(|e| e.word == "lapse")
+                .unwrap()
+                .id;
             assert_eq!(lib.lapses(&id, false)?, n);
         }
         let leeches = lib.leeches()?;
         assert_eq!(leeches.len(), 1);
-        assert_eq!((leeches[0].1.as_str(), leeches[0].3), ("lapse", LEECH_LAPSES));
-        assert!(Library::is_new_leech(8) && Library::is_new_leech(12) && !Library::is_new_leech(9) && !Library::is_new_leech(4));
+        assert_eq!(
+            (leeches[0].1.as_str(), leeches[0].3),
+            ("lapse", LEECH_LAPSES)
+        );
+        assert!(
+            Library::is_new_leech(8)
+                && Library::is_new_leech(12)
+                && !Library::is_new_leech(9)
+                && !Library::is_new_leech(4)
+        );
         drop(lib);
         std::fs::remove_dir_all(root)?;
         Ok(())
@@ -2536,12 +3391,15 @@ mod tests {
         assert_eq!(interval_text(89 * 60), "89m");
         assert_eq!(interval_text(90 * 60), "1h");
         assert_eq!(interval_text(47 * 3600), "1d");
-        assert_eq!(interval_text(330), "6m");
+        assert_eq!(interval_text(330), "5:30");
         assert_eq!(interval_text(48 * 3600), "2d");
         assert_eq!(interval_text(13 * 86400), "13d");
         assert_eq!(interval_text(21 * 86400), "21d");
         // Hard/Good/Easy around two weeks must stay distinguishable.
-        assert_eq!([15, 18, 20].map(|d| interval_text(d * 86400)), ["15d", "18d", "20d"]);
+        assert_eq!(
+            [15, 18, 20].map(|d| interval_text(d * 86400)),
+            ["15d", "18d", "20d"]
+        );
         assert_eq!(interval_text(42 * 86400), "1.4mo");
         assert_eq!(interval_text(60 * 86400), "2mo");
         assert_eq!(interval_text(400 * 86400), "1.1y");
@@ -2608,7 +3466,13 @@ mod tests {
             ..Default::default()
         })?;
         let card = lib.rows()?.remove(0);
-        let alts = lib.example_alts(&card.word, &card.meaning, &card.context, &card.en, Some(&card.pos))?;
+        let alts = lib.example_alts(
+            &card.word,
+            &card.meaning,
+            &card.context,
+            &card.en,
+            Some(&card.pos),
+        )?;
         assert!(!alts.is_empty());
         assert!(alts.iter().all(|(en, _, _)| en != &card.en));
         drop(lib);
@@ -2657,9 +3521,14 @@ mod tests {
             let (limit, used) = lib.review_budget()?;
             let (new_limit, new_used) = lib.new_progress()?;
             let rows = lib.rows()?;
-            Ok(crate::learning::queue(&rows, Utc::now().timestamp(),
-                limit.saturating_sub(used) as usize, new_limit.saturating_sub(new_used) as usize)
-                .iter().any(|e| e.word == "second"))
+            Ok(crate::learning::queue(
+                &rows,
+                Utc::now().timestamp(),
+                limit.saturating_sub(used) as usize,
+                new_limit.saturating_sub(new_used) as usize,
+            )
+            .iter()
+            .any(|e| e.word == "second"))
         };
         assert!(!admitted(&lib)?);
         let first = lib
@@ -2855,9 +3724,9 @@ mod anki_compatibility_tests {
             ..Default::default()
         })?;
         let card = lib.rows()?.remove(0);
-        lib.grade_timed(&card, Rating::Again, false, Some(90000))?;
+        lib.grade_timed(&card, Rating::Again, false, Some(&crate::timing::Timing { active_ms: 90000, wall_ms: 90000, ..Default::default() }))?;
         let card = lib.rows()?.remove(0);
-        lib.grade_timed(&card, Rating::Good, false, Some(1200))?;
+        lib.grade_timed(&card, Rating::Good, false, Some(&crate::timing::Timing { think_ms: 800, answer_ms: 400, active_ms: 1200, wall_ms: 1500, ..Default::default() }))?;
         let events = crate::statistics::review_events(&lib.db, crate::statistics::Scope::All)?;
         assert_eq!(
             events.iter().map(|e| e.rating).collect::<Vec<_>>(),
