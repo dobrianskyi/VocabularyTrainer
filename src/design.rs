@@ -199,6 +199,29 @@ pub fn field(ui: &mut Ui, label: &str, text: &mut String) -> bool {
     )
     .changed()
 }
+/// One tile of the Study header: a value over a small label, all tiles alike.
+/// With `action` the tile is a button (Undo, More) and returns its response.
+pub fn tile(ui: &mut Ui, width: f32, value: &str, label: &str, value_color: Option<Color32>, action: Option<bool>) -> egui::Response {
+    let sense = if action == Some(true) { egui::Sense::click() } else { egui::Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 52.), sense);
+    let visuals = ui.visuals();
+    let fill = if action == Some(true) && response.hovered() {
+        visuals.widgets.hovered.weak_bg_fill
+    } else {
+        visuals.widgets.inactive.weak_bg_fill
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, 10., fill);
+    let dim = action == Some(false);
+    let strong = if dim { visuals.weak_text_color() } else { value_color.unwrap_or(visuals.strong_text_color()) };
+    if label.is_empty() {
+        painter.text(rect.center(), egui::Align2::CENTER_CENTER, value, egui::FontId::proportional(16.), strong);
+    } else {
+        painter.text(rect.center() - egui::vec2(0., 8.), egui::Align2::CENTER_CENTER, value, egui::FontId::proportional(17.), strong);
+        painter.text(rect.center() + egui::vec2(0., 12.), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(11.5), visuals.weak_text_color());
+    }
+    response
+}
 pub fn configure(ctx: &egui::Context) {
     ctx.all_styles_mut(|s| {
         s.spacing.item_spacing = egui::vec2(9., 7.);

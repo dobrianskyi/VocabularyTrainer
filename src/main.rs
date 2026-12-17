@@ -638,26 +638,48 @@ impl App {
                 let mut undo = false;
                 let (answered_today, streak) = self.lib.answers_and_streak()?;
                 let goal: u32 = self.lib.local_setting("daily_goal").and_then(|v| v.parse().ok()).unwrap_or(30);
-                // One thin row; the forecast and Repeat options open with More.
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(format!("New {}/{}", progress.new_done, progress.new_limit));
-                    ui.label(format!("Learning {}", progress.learning_total));
-                    ui.label(format!("Reviews {}/{}", progress.review_done, progress.review_done as usize + progress.review_due));
-                    let goal_text = format!("Today {answered_today}/{goal}");
-                    if answered_today >= goal {
-                        ui.colored_label(egui::Color32::from_rgb(116, 239, 145), goal_text);
-                    } else {
-                        ui.label(goal_text);
+                // Equal tiles: five figures, then Undo and More. One row when
+                // there is room, otherwise the two buttons go to a second row.
+                let gap = 6.;
+                let full = ui.available_width();
+                let one_row = full >= 620.;
+                let stats = [
+                    (format!("{}/{}", progress.new_done, progress.new_limit), "New", None),
+                    (progress.learning_total.to_string(), "Learning", None),
+                    (format!("{}/{}", progress.review_done, progress.review_done as usize + progress.review_due), "Reviews", None),
+                    (format!("{answered_today}/{goal}"), "Today", (answered_today >= goal).then_some(egui::Color32::from_rgb(116, 239, 145))),
+                    (streak.to_string(), "Streak", None),
+                ];
+                let columns = if one_row { 7. } else { 5. };
+                let tile_width = ((full - gap * (columns - 1.)) / columns).floor();
+                let mut more_clicked = false;
+                let buttons = |ui: &mut Ui, width: f32, undo: &mut bool, more: &mut bool, open: bool| {
+                    *undo = design::tile(ui, width, "Undo", "", None, Some(can_undo))
+                        .on_hover_text("Undo last grade before sync (up to 10 minutes)")
+                        .clicked() && can_undo;
+                    *more = design::tile(ui, width, if open { "Less" } else { "More" }, "", None, Some(true))
+                        .on_hover_text("Review forecast and Repeat")
+                        .clicked();
+                };
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for (value, label, color) in &stats {
+                        design::tile(ui, tile_width, value, label, *color, None);
                     }
-                    if streak > 0 {
-                        ui.label(format!("{streak} day{} in a row", if streak == 1 { "" } else { "s" }));
-                    }
-                    undo = ui.add_enabled(can_undo, egui::Button::new("Undo"))
-                        .on_hover_text("Undo last grade before sync (up to 10 minutes)").clicked();
-                    if ui.small_button(if self.study_more { "Less" } else { "More" }).clicked() {
-                        self.study_more = !self.study_more;
+                    if one_row {
+                        buttons(ui, tile_width, &mut undo, &mut more_clicked, self.study_more);
                     }
                 });
+                if !one_row {
+                    ui.add_space(gap - ui.spacing().item_spacing.y);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        buttons(ui, ((full - gap) / 2.).floor(), &mut undo, &mut more_clicked, self.study_more);
+                    });
+                }
+                if more_clicked {
+                    self.study_more = !self.study_more;
+                }
                 if undo {
                     let (card, reverse) = self.lib.undo_last_grade()?;
                     self.undo_grace = std::time::Instant::now();
