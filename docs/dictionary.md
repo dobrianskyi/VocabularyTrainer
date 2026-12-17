@@ -105,13 +105,21 @@ is listed in the script.
   but a Russian-to-English card does not say which synonym is expected.
 - The rare end of the list sometimes has two examples per meaning and more formal vocabulary.
 
+## Phrasal verbs
+
+`assets/phrasal-verbs.tsv` lists about 480 common phrasal verbs (phrase, level a1–c1, main meaning) and
+`assets/phrasal-examples.tsv` gives each three examples in the authored format (part of speech `phrasal verb`;
+the particle stays right after the verb, the verb in any form). Check with
+`scripts/check-examples.py --file assets/phrasal-examples.tsv`. They open from Menu → Phrasal verbs, by level,
+and are found by the dictionary search.
+
 ## Answer time
 
 Each graded review stores `timing` in its log (src/timing.rs): `think_ms` from the prompt to Show answer,
 `answer_ms` from the answer to the grade, `active_ms` (their sum), `wall_ms` (clock time) and two flags:
 `focus_lost` (the app was left, minimised or the screen went off; that time is not counted) and `idle_capped` (a
 pause without any input longer than a minute counted as one minute). `duration_ms`, the Anki-style answer time,
-is now the attentive time capped at 60 s. Nothing uses the figures yet; they are kept for a later analysis.
+is now the attentive time capped at 60 s. A Good or Easy answer after thinking more than 2.5 × the learner's usual time (the median of the last 200 Good/Easy answers, at least 12 s) counts one grade lower (`hesitant`, with the pressed grade in `chosen`), so a word one hesitates on comes back sooner; answers with a pause away from the app or a long idle stretch are left alone.
 
 ## The dictionary database
 

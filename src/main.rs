@@ -4,6 +4,7 @@ mod dictionary;
 mod discovery;
 mod grammar;
 mod learning;
+mod pages;
 mod problem;
 mod lexicon;
 mod library;
@@ -34,6 +35,7 @@ enum Page {
     Stats,
     TenseStats,
     Dictionary,
+    Phrasal,
 }
 #[derive(Clone, Copy)]
 enum MenuAction {
@@ -48,6 +50,7 @@ enum MenuAction {
     Add,
     AndroidSync,
     Dictionary,
+    Phrasal,
 }
 
 struct App {
@@ -55,6 +58,13 @@ struct App {
     statistics: statistics::View,
     wordbook: wordbook::View,
     coverage: coverage::View,
+    /// Study page: forecast and Repeat options shown.
+    study_more: bool,
+    /// Where a touch started, for swipe grading on a phone.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    swipe_start: Option<egui::Pos2>,
+    /// The text size setting was applied to the window.
+    zoom_applied: bool,
     /// Pages visited before the current one, for the Back button.
     history: Vec<Page>,
     /// The current page change comes from Back and is not recorded.
@@ -321,144 +331,6 @@ impl App {
         self.page = Page::AddWord;
     }
 
-    fn show_add_word(&mut self, ui: &mut Ui) -> Result<()> {
-        let mut selected = None;
-        let mut search = false;
-        let (used, pending, limit) = self.lib.new_quota()?;
-        ui.weak(format!(
-            "New Study cards today: {used} rated + {pending} waiting · {} left of {limit}",
-            limit.saturating_sub(used + pending)
-        ));
-        design::surface(ui).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label("English word");
-            #[cfg(target_os = "android")]
-            let field = crate::mobile::edit_field(ui, "English word", &mut self.lookup, false);
-            #[cfg(not(target_os = "android"))]
-            let field = ui.add(
-                egui::TextEdit::singleline(&mut self.lookup)
-                    .desired_width(f32::INFINITY)
-                    .margin(egui::Margin::symmetric(14, 10))
-                    .hint_text("e.g. remember"),
-            );
-            if field.changed() {
-                self.manual_meaning.clear();
-                self.manual_en.clear();
-                self.manual_ru.clear();
-                self.manual_pos.clear();
-                self.meanings.clear();
-                self.msg.clear();
-            }
-            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            ui.checkbox(&mut self.study_first, "Study first — put it at the front of the new-card queue")
-                .on_hover_text("Otherwise the word joins the end of the queue of new cards.");
-            search = (ui
-                .add_sized(
-                    [ui.available_width(), 44.],
-                    egui::Button::new("Look up and add"),
-                )
-                .clicked()
-                || enter)
-                && !self.lookup.trim().is_empty();
-        });
-        if search {
-            self.meanings = self.lib.lexicon.lookup(&self.lookup);
-            let manual = self
-                .lib
-                .db
-                .prepare(
-                    "SELECT word,meaning,pos FROM dictionary_entries WHERE word=? ORDER BY meaning",
-                )?
-                .query_map([library::normalize(&self.lookup)], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                    ))
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            for item in manual {
-                if !self.meanings.iter().any(|x| x.0 == item.0 && x.1 == item.1) {
-                    self.meanings.push(item);
-                }
-            }
-            match self.meanings.as_slice() {
-                [] => self.msg = "No offline entry. Add your own meaning below.".into(),
-                [one] => selected = Some(one.clone()),
-                _ => self.msg = "Choose the meaning to study.".into(),
-            }
-        }
-        if self.meanings.len() > 1 {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                for item in &self.meanings {
-                    let (_, meaning, pos) = item;
-                    if ui
-                        .add_sized(
-                            [ui.available_width(), 46.],
-                            egui::Button::new(format!("{pos} · {meaning}")).wrap(),
-                        )
-                        .clicked()
-                    {
-                        selected = Some(item.clone());
-                    }
-                }
-            });
-        }
-        let mut manual_add = false;
-        egui::CollapsingHeader::new("Add with your own meaning")
-            .default_open(self.meanings.is_empty() && !self.lookup.trim().is_empty())
-            .show(ui,|ui| {
-                ui.weak("Available for any word or phrase. Examples are optional; without them, a word–translation pair is used.");
-                word_field(ui,"Russian meaning",&mut self.manual_meaning);
-                egui::ComboBox::from_id_salt("manual-part").selected_text(if self.manual_pos.is_empty(){"Part of speech (optional)"}else{&self.manual_pos}).show_ui(ui,|ui| {
-                    for pos in ["", "noun", "verb", "adjective", "adverb", "pronoun", "preposition", "conjunction", "phraseologicalUnit", "proper noun"] {
-                        ui.selectable_value(&mut self.manual_pos,pos.to_owned(),if pos.is_empty(){"Unspecified"}else{pos});
-                    }
-                });
-                word_field(ui,"English example (optional)",&mut self.manual_en);
-                word_field(ui,"Russian example (optional)",&mut self.manual_ru);
-                manual_add=ui.add_enabled(!self.lookup.trim().is_empty() && !self.manual_meaning.trim().is_empty(),design::primary("Add to Study")).clicked();
-            });
-        if manual_add {
-            let (id, added) = self.lib.add_manual_word(
-                &self.lookup,
-                &self.manual_meaning,
-                &self.manual_pos,
-                &self.manual_en,
-                &self.manual_ru,
-            )?;
-            if self.study_first {
-                self.lib.set_priority(&id, 1)?;
-            }
-            self.reload()?;
-            self.preview_id = id;
-            self.preview_answer = true;
-            self.page = Page::Preview;
-            self.msg = if added {
-                "Word added"
-            } else {
-                "Already in My words"
-            }
-            .into();
-        }
-        if let Some((word, meaning, _)) = selected {
-            let (id, added) = self.lib.add_dictionary_word(&word, &meaning)?;
-            if self.study_first {
-                self.lib.set_priority(&id, 1)?;
-            }
-            self.reload()?;
-            self.preview_id = id;
-            self.preview_answer = true;
-            self.page = Page::Preview;
-            self.msg = if added {
-                "Word added"
-            } else {
-                "Already in My words"
-            }
-            .into();
-        }
-        Ok(())
-    }
     fn editor(&mut self, e: Entry) -> Result<()> {
         // Suggest alternatives at once: pick the sentence you like instead
         // of typing your own.
@@ -471,110 +343,6 @@ impl App {
             self.msg = "No matching examples. Enter your own sentence.".into();
         }
         Ok(())
-    }
-    fn menu_popup(&self, ui: &Ui, trigger: &egui::Response) -> Option<MenuAction> {
-        use MenuAction::*;
-        let mut action = None;
-        let width = (ui.ctx().content_rect().width() - 48.).min(440.);
-        let tile_fill = ui.visuals().widgets.inactive.weak_bg_fill;
-        let height = (ui.ctx().content_rect().height() - 98.).max(140.);
-        let groups: &[(&str, &[(&str, MenuAction)])] = &[
-            (
-                "Workspace",
-                &[
-                    ("Study", Study),
-                    ("Speaking drills", Grammar),
-                    ("My words", Words),
-                    ("Statistics", Statistics),
-                    ("Settings", Settings),
-                    ("Discover words", Discover),
-                ],
-            ),
-            (
-                "Library",
-                &[
-                    ("Dictionary", Dictionary),
-                    #[cfg(not(target_os = "android"))]
-                    ("Import from RivPlayer", Import),
-                    ("Add word", Add),
-                    (
-                        if cfg!(target_os = "android") {
-                            "Sync with computer"
-                        } else {
-                            "Sync with Android"
-                        },
-                        AndroidSync,
-                    ),
-                ],
-            ),
-        ];
-        let popup = egui::Popup::menu(trigger)
-            .align(egui::RectAlign::BOTTOM_END)
-            .gap(6.)
-            .width(width)
-            .frame(design::surface(ui));
-        popup.show(|ui| {
-            ui.set_width(width - 34.);
-            ui.set_height(height.min(472.));
-            egui::ScrollArea::vertical()
-                .max_height(height)
-                .show(ui, |ui| {
-                    for (index, (section, items)) in groups.iter().enumerate() {
-                        if index > 0 {
-                            ui.add_space(6.);
-                        }
-                        ui.label(
-                            egui::RichText::new(*section)
-                                .size(15.)
-                                .color(design::accent(ui))
-                                .strong(),
-                        );
-                        let columns = 2;
-                        for row in items.chunks(columns) {
-                            ui.columns(columns, |cols| {
-                                for (col, &(label, command)) in cols.iter_mut().zip(row) {
-                                    let active = match command {
-                                        Study => self.page == Page::Study,
-                                        Discover => self.page == Page::Discover,
-                                        Grammar => self.page == Page::Grammar,
-                                        Words => self.page == Page::Words,
-                                        Dictionary => self.page == Page::Dictionary,
-                                        Statistics => {
-                                            matches!(
-                                                self.page,
-                                                Page::Stats
-                                                    | Page::TenseStats
-                                                    | Page::DiscoveryStats
-                                            )
-                                        }
-                                        _ => false,
-                                    };
-                                    let fill = if active {
-                                        col.visuals().selection.bg_fill
-                                    } else {
-                                        tile_fill
-                                    };
-                                    let button =
-                                        egui::Button::new(egui::RichText::new(label).size(16.))
-                                            .fill(fill)
-                                            .corner_radius(9);
-                                    if col
-                                        .add_sized([col.available_width(), 46.], button)
-                                        .clicked()
-                                    {
-                                        action = Some(command);
-                                        col.close();
-                                    }
-                                }
-                            });
-                        }
-                    }
-                    if !self.sync_status.is_empty() {
-                        ui.weak(&self.sync_status);
-                    }
-                });
-        });
-        action
     }
     /// Return to the previous page.
     fn go_back(&mut self) {
@@ -600,6 +368,7 @@ impl App {
                 Page::AddWord => "Add word".into(),
                 Page::Preview => "Card preview".into(),
                 Page::Dictionary => "Dictionary".into(),
+                Page::Phrasal => "Phrasal verbs".into(),
             };
             let title = egui::RichText::new(title)
                 .size(if compact { 22. } else { 25. })
@@ -666,6 +435,7 @@ impl App {
                     self.page = Page::Dictionary;
                     self.wordbook.focus();
                 }
+                Phrasal => self.page = Page::Phrasal,
                 Statistics => {
                     self.page = if self.page == Page::Grammar {
                         Page::TenseStats
@@ -682,87 +452,6 @@ impl App {
                     self.show_sync_result = true;
                 }
             }
-        }
-        Ok(())
-    }
-    /// The share address is stored on this device only, never in the library.
-    fn sync_settings(&mut self, ui: &mut Ui) -> Result<()> {
-        ui.heading("Sync");
-        ui.label("SMB share with the library file, e.g. //192.168.1.10/share. Leave empty to turn sync off.");
-        let root = data_root()?.join("VocabularyTrainer");
-        let saved = sync::share(&root)?.map(|s| s.to_string()).unwrap_or_default();
-        ui.horizontal(|ui| -> Result<()> {
-            // Android text input goes through the native dialog; an egui
-            // TextEdit never receives the soft keyboard there.
-            #[cfg(target_os = "android")]
-            ui.allocate_ui(egui::vec2(260., 46.), |ui| {
-                crate::mobile::edit_field(ui, "//server/share", &mut self.sync_share, false)
-            });
-            #[cfg(not(target_os = "android"))]
-            ui.add(
-                egui::TextEdit::singleline(&mut self.sync_share)
-                    .hint_text("//server/share")
-                    .desired_width(260.),
-            );
-            let edited = self.sync_share.trim() != saved;
-            if ui.add_enabled(edited, egui::Button::new("Save")).clicked() {
-                match sync::set_share(&root, &self.sync_share) {
-                    Ok(share) => {
-                        self.sync_share = share.as_ref().map(|s| s.to_string()).unwrap_or_default();
-                        self.msg = match share {
-                            Some(share) => format!("Sync address saved: {share}"),
-                            None => "Sync turned off".into(),
-                        };
-                        self.sync_due = std::time::Instant::now();
-                    }
-                    Err(e) => self.msg = format!("{e:#}"),
-                }
-            }
-            Ok(())
-        })
-        .inner?;
-        if std::env::var_os("VT_SYNC_SHARE").is_some() {
-            ui.weak("VT_SYNC_SHARE overrides this address in the current session.");
-        }
-        ui.weak("This device only syncs with the library it joined first; a share holding another library is refused.");
-        Ok(())
-    }
-    fn study_limits(&mut self, ui: &mut Ui) -> Result<()> {
-        let mut ahead: i64 = self.lib.db.query_row("SELECT learn_ahead FROM study_settings WHERE id=1", [], |r| r.get(0))?;
-        let stored = ahead;
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Learn Ahead");
-            for (seconds, label) in [(0, "Off"), (120, "2 min"), (300, "5 min"), (1200, "20 min")] {
-                ui.selectable_value(&mut ahead, seconds, label);
-            }
-        });
-        if ahead != stored {
-            self.lib.db.execute("UPDATE study_settings SET learn_ahead=? WHERE id=1", [ahead])?;
-        }
-        ui.weak("Strict by default: early learning steps appear only when enabled and the due queue is empty.");
-        let mut limit = self.limit;
-        design::study_number(ui, "Daily review limit", &mut limit, 1..=9999);
-        if limit != self.limit {
-            self.lib.db.execute(
-                "UPDATE study_settings SET daily_limit=?,daily_bonus=0,new_bonus=0,bonus_day='' WHERE id=1",
-                [limit],
-            )?;
-            self.reload()?;
-        }
-        let mut new_limit = self.new_limit;
-        design::study_number(ui, "New cards per day", &mut new_limit, 0..=9999);
-        if new_limit != self.new_limit {
-            self.lib.db.execute(
-                "UPDATE study_settings SET new_limit=?,daily_bonus=0,new_bonus=0,bonus_day='' WHERE id=1",
-                [new_limit],
-            )?;
-            self.reload()?;
-        }
-        if self.limit < 10 * self.new_limit {
-            ui.colored_label(
-                egui::Color32::YELLOW,
-                "Review limit is below 10× new cards: new cards also use the review limit, so they will soon stop appearing. Anki's default is 200 reviews with 20 new.",
-            );
         }
         Ok(())
     }
@@ -947,12 +636,27 @@ impl App {
                 let pending_new = self.rows.iter().any(|e| e.priority >= 0 && e.reviews == 0 && !e.ru.is_empty() && e.due <= now);
                 let can_undo = self.lib.can_undo_grade()?;
                 let mut undo = false;
+                let (answered_today, streak) = self.lib.answers_and_streak()?;
+                let goal: u32 = self.lib.local_setting("daily_goal").and_then(|v| v.parse().ok()).unwrap_or(30);
+                // One thin row; the forecast and Repeat options open with More.
                 ui.horizontal_wrapped(|ui| {
                     ui.label(format!("New {}/{}", progress.new_done, progress.new_limit));
                     ui.label(format!("Learning {}", progress.learning_total));
                     ui.label(format!("Reviews {}/{}", progress.review_done, progress.review_done as usize + progress.review_due));
+                    let goal_text = format!("Today {answered_today}/{goal}");
+                    if answered_today >= goal {
+                        ui.colored_label(egui::Color32::from_rgb(116, 239, 145), goal_text);
+                    } else {
+                        ui.label(goal_text);
+                    }
+                    if streak > 0 {
+                        ui.label(format!("{streak} day{} in a row", if streak == 1 { "" } else { "s" }));
+                    }
                     undo = ui.add_enabled(can_undo, egui::Button::new("Undo"))
                         .on_hover_text("Undo last grade before sync (up to 10 minutes)").clicked();
+                    if ui.small_button(if self.study_more { "Less" } else { "More" }).clicked() {
+                        self.study_more = !self.study_more;
+                    }
                 });
                 if undo {
                     let (card, reverse) = self.lib.undo_last_grade()?;
@@ -987,6 +691,8 @@ impl App {
                     self.new_limit.saturating_sub(self.new_done) as usize,
                     ahead,
                 );
+                let mut start_replay = false;
+                if self.study_more {
                 egui::CollapsingHeader::new("Review forecast · active direction").show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         for (days, label) in [(1, "Tomorrow"), (3, "In 3 days"), (7, "In 7 days")] {
@@ -1001,7 +707,6 @@ impl App {
                 {
                     ui.weak(format!("Next learning step in {}:{:02}", (next - now) / 60, (next - now) % 60));
                 }
-                let mut start_replay = false;
                 ui.horizontal_wrapped(|ui| {
                     let start = library::day_start(Utc::now());
                     let answered = self.rows.iter().any(|e| {
@@ -1023,6 +728,7 @@ impl App {
                         });
                     start_replay = ui.add_enabled(answered, egui::Button::new("Repeat · No stats")).clicked();
                 });
+                }
                 if start_replay {
                     self.msg.clear();
                     self.replay = if self.replay_filter == learning::RepeatFilter::All {
@@ -1157,9 +863,41 @@ impl App {
                     if self.reveal {
                         self.clock.reveal();
                     }
-                    if let Some(r) = grade {
+                    // On a phone: swipe left for Again, right for Good.
+                    #[cfg(target_os = "android")]
+                    if self.reveal && grade.is_none() {
+                        let (pressed, released, pos) = ui.input(|i| {
+                            (i.pointer.primary_pressed(), i.pointer.primary_released(), i.pointer.latest_pos())
+                        });
+                        if pressed {
+                            self.swipe_start = pos;
+                        }
+                        if released
+                            && let (Some(start), Some(end)) = (self.swipe_start.take(), pos)
+                        {
+                            let d = end - start;
+                            if d.x.abs() > 140. && d.x.abs() > 2. * d.y.abs() {
+                                grade = Some(if d.x < 0. { library::Rating::Again } else { library::Rating::Good });
+                            }
+                        }
+                    }
+                    if let Some(chosen) = grade {
                         let was_review = e.step >= 2 && e.reviews > 0;
-                        let timing = self.clock.finish();
+                        let mut timing = self.clock.finish();
+                        // Long hesitation before a Good/Easy brings the word back sooner.
+                        let r = match self.lib.hesitation(&timing, chosen)? {
+                            Some(lower) => {
+                                timing.hesitant = true;
+                                timing.chosen = Some(chosen.label().to_owned());
+                                self.msg = format!(
+                                    "Long thought ({} s): counted as {}, the word comes back sooner",
+                                    timing.think_ms / 1000,
+                                    lower.label()
+                                );
+                                lower
+                            }
+                            None => chosen,
+                        };
                         self.lib.grade_timed(&e, r, false, Some(&timing))?;
                         // The next review shows the word in another sentence and tense.
                         if r != library::Rating::Again {
@@ -1261,6 +999,28 @@ impl App {
                         ui.add_space(12.);
                         ui.label("Applies to Study, Speaking drills and Discover words.");
                         ui.add_space(12.);
+                        ui.heading("Text size");
+                        let mut scale: f32 = self.lib.local_setting("text_scale").and_then(|v| v.parse().ok()).unwrap_or(1.);
+                        let before = scale;
+                        ui.horizontal_wrapped(|ui| {
+                            for (value, label) in [(0.85, "Small"), (1.0, "Normal"), (1.15, "Large"), (1.3, "Larger"), (1.5, "Largest")] {
+                                ui.selectable_value(&mut scale, value, label);
+                            }
+                        });
+                        if scale != before {
+                            self.lib.set_local_setting("text_scale", &scale.to_string())?;
+                            self.zoom_applied = false;
+                        }
+                        ui.add_space(12.);
+                        ui.heading("Daily goal");
+                        let mut goal: u32 = self.lib.local_setting("daily_goal").and_then(|v| v.parse().ok()).unwrap_or(30);
+                        let old_goal = goal;
+                        design::study_number(ui, "Answers per day", &mut goal, 5..=500);
+                        if goal != old_goal {
+                            self.lib.set_local_setting("daily_goal", &goal.to_string())?;
+                        }
+                        ui.weak("Shown on Study as Today n/goal, with the number of days in a row you studied.");
+                        ui.add_space(12.);
                         ui.heading("Study limits");
                         self.study_limits(ui)?;
                         ui.add_space(12.);
@@ -1327,6 +1087,16 @@ impl App {
             Page::Dictionary => {
                 if let Some(pick) = self.wordbook.show(ui, &self.lib) {
                     self.apply_pick(&pick)?;
+                }
+            }
+            Page::Phrasal => {
+                let (pick, open) = self.wordbook.phrasal_page(ui, &self.lib);
+                if let Some(pick) = pick {
+                    self.apply_pick(&pick)?;
+                }
+                if let Some(phrase) = open {
+                    self.wordbook.open(&phrase);
+                    self.page = Page::Dictionary;
                 }
             }
             Page::Words => {
@@ -1623,6 +1393,11 @@ impl eframe::App for App {
     }
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         self.clock.tick(ui.ctx());
+        if !self.zoom_applied {
+            let scale: f32 = self.lib.local_setting("text_scale").and_then(|v| v.parse().ok()).unwrap_or(1.);
+            ui.ctx().set_zoom_factor(scale.clamp(0.7, 1.6));
+            self.zoom_applied = true;
+        }
         let before = self.page;
         // The Android back button (and the browser-style key) goes back a page.
         if !self.history.is_empty()
@@ -1698,6 +1473,9 @@ fn run_app(#[cfg(target_os = "android")] activity: android_activity::AndroidApp)
         clock: Default::default(),
         history: Vec::new(),
         going_back: false,
+        study_more: false,
+        swipe_start: None,
+        zoom_applied: false,
         reverse: lib.db.query_row(
             "SELECT reverse FROM presentation_settings WHERE id=1",
             [],

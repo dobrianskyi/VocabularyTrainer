@@ -303,6 +303,17 @@ pub fn card(
         if fallback {
             ui.label(RichText::new(format!("Focus on “{target}”")).color(color));
         }
+        // Russian to English: name the synonyms that are not the answer.
+        if !reverse {
+            let others = lib.synonyms(&e.word, &e.meaning);
+            if !others.is_empty() {
+                ui.label(
+                    RichText::new(format!("Another word, not: {}", others.join(", ")))
+                        .size(14.)
+                        .color(ui.visuals().weak_text_color()),
+                );
+            }
+        }
         if hint && !revealed {
             ui.weak(format!(
                 "First letter: {}…",

@@ -11,7 +11,7 @@ fn main() {
     println!("cargo:rerun-if-changed={}", builder.display());
     println!("cargo:rerun-if-changed={}", fixture.display());
     for source in ["authored-frequency-examples.tsv", "lesson-examples.tsv", "frequency-glosses.tsv",
-        "senses.tsv.gz", "pronunciation.tsv.gz", "english-frequency.txt", "frequency-levels.tsv", "tense-examples.tsv", "frequency-verb-aliases.tsv",
+        "senses.tsv.gz", "pronunciation.tsv.gz", "english-frequency.txt", "frequency-levels.tsv", "tense-examples.tsv", "phrasal-verbs.tsv", "phrasal-examples.tsv", "frequency-verb-aliases.tsv",
         "verb-forms.tsv", "ru-lemmas.tsv.gz"] {
         println!("cargo:rerun-if-changed={}", project.join("assets").join(source).display());
     }

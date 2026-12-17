@@ -469,6 +469,19 @@ impl Lexicon {
 mod tests {
     use super::*;
     #[test]
+    fn phrasal_verbs_are_found_with_the_verb_in_any_form() {
+        let lex = Lexicon::load().unwrap();
+        for (sentence, phrase) in [
+            ("He gave up smoking last year.", "give up"),
+            ("She is looking forward to the trip.", "look forward to"),
+            ("Turn off the light, please.", "turn off"),
+            ("We found out the truth.", "find out"),
+        ] {
+            let span = lex.span(sentence, phrase, false);
+            assert!(span.is_some(), "{phrase} in {sentence}");
+        }
+    }
+    #[test]
     fn russian_meanings_are_found_in_any_form() -> Result<()> {
         let lex = Lexicon::load()?;
         for (sentence, meaning, word) in [

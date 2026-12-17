@@ -863,6 +863,8 @@ pub type Leech = (String, String, String, i64, bool);
 /// Entries of levels A1–B1 at the top of the list: the words every example may
 /// use (scripts/check-examples.py applies the same limit).
 pub(crate) const SIMPLE_WORDS: usize = 3346;
+/// card, reverse, event, old schedule, old due, old reviews, reverse existed, created.
+type UndoRow = (String, bool, String, Option<String>, i64, i64, bool, i64);
 /// IPA with the Russian-letter reading ("/həˈləʊ/ · хэло́у"), asked from the
 /// dictionary database on demand instead of loading 80,000 entries at start.
 pub struct Pronunciations {
@@ -2313,6 +2315,99 @@ impl Library {
             }
         }
     }
+    /// A setting of this device (local_settings).
+    pub fn local_setting(&self, key: &str) -> Option<String> {
+        self.db.query_row("SELECT value FROM local_settings WHERE key=?", [key], |r| r.get(0)).ok()
+    }
+    pub fn set_local_setting(&self, key: &str, value: &str) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO local_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+    /// Answers today (both directions) and the streak: consecutive study days,
+    /// ending today or yesterday, with at least one answer.
+    pub fn answers_and_streak(&self) -> Result<(u32, u32)> {
+        let since = Utc::now().timestamp() - 400 * 86_400;
+        let days: HashSet<chrono::NaiveDate> = self
+            .db
+            .prepare("SELECT reviewed FROM word_history WHERE reviewed>=?")?
+            .query_map([since], |r| r.get::<_, i64>(0))?
+            .flatten()
+            .filter_map(|t| chrono::DateTime::from_timestamp(t, 0).map(study_day))
+            .collect();
+        let today_start = day_start(Utc::now());
+        let today: u32 = self.db.query_row(
+            "SELECT count(*) FROM word_history WHERE reviewed>=?",
+            [today_start],
+            |r| r.get(0),
+        )?;
+        let mut day = study_day(Utc::now());
+        if !days.contains(&day) {
+            day -= chrono::Duration::days(1);
+        }
+        let mut streak = 0;
+        while days.contains(&day) {
+            streak += 1;
+            day -= chrono::Duration::days(1);
+        }
+        Ok((today, streak))
+    }
+    /// Good or Easy after thinking much longer than usual becomes one grade
+    /// lower, so a word the learner hesitates on comes back sooner. "Usual" is
+    /// the median thinking time of the last 200 Good/Easy answers (6 s until
+    /// there are 20); the limit is 2.5 × that, at least 12 s. Answers with a
+    /// pause away from the app or a long idle stretch are left alone.
+    pub(crate) fn hesitation(&self, timing: &crate::timing::Timing, rating: Rating) -> Result<Option<Rating>> {
+        if !matches!(rating, Rating::Good | Rating::Easy) || timing.focus_lost || timing.idle_capped {
+            return Ok(None);
+        }
+        let mut recent: Vec<i64> = self
+            .db
+            .prepare(
+                "SELECT json_extract(log,'$.timing.think_ms') FROM word_history
+                 WHERE rating IN ('Good','Легко','Easy') AND json_extract(log,'$.timing.think_ms') IS NOT NULL
+                   AND coalesce(json_extract(log,'$.timing.hesitant'),0)=0
+                 ORDER BY reviewed DESC LIMIT 200",
+            )?
+            .query_map([], |r| r.get(0))?
+            .flatten()
+            .collect();
+        recent.sort_unstable();
+        let usual = if recent.len() >= 20 { recent[recent.len() / 2] } else { 6_000 };
+        let limit = (usual as f64 * 2.5).max(12_000.) as u64;
+        Ok((timing.think_ms > limit).then_some(match rating {
+            Rating::Easy => Rating::Good,
+            _ => Rating::Hard,
+        }))
+    }
+    /// Other English words with the same Russian meaning (shout and yell are
+    /// both «кричать»), most frequent first: a hint on a Russian-to-English card.
+    pub fn synonyms(&self, word: &str, meaning: &str) -> Vec<String> {
+        let variants: Vec<String> = meaning.split([',', ';']).map(normalize).filter(|v| !v.is_empty()).collect();
+        let mut found: Vec<(i64, String)> = Vec::new();
+        for v in &variants {
+            if let Ok(mut stmt) = self.examples_db.prepare_cached(
+                "SELECT word, min(rank) FROM ru_variants WHERE text=?1 AND word<>?2 COLLATE NOCASE GROUP BY word",
+            ) && let Ok(rows) = stmt.query_map(params![v, word], |r| Ok((r.get::<_, i64>(1)?, r.get::<_, String>(0)?)))
+            {
+                found.extend(rows.flatten());
+            }
+        }
+        found.sort();
+        let mut out: Vec<String> = Vec::new();
+        let target = normalize(word);
+        for (_, w) in found {
+            // A form of the word itself (lost for lose) is not a synonym.
+            let form_of_target = self.lexicon.lookup(&w).iter().any(|(base, _, _)| *base == target);
+            if !out.contains(&w) && normalize(&w) != target && !form_of_target {
+                out.push(w);
+            }
+        }
+        out.truncate(4);
+        out
+    }
     /// Put a sense at the front of the new-card queue, adding it first if needed.
     pub fn study_first(&self, word: &str, meaning: &str) -> Result<String> {
         let existing: Option<String> = self
@@ -2622,7 +2717,7 @@ impl Library {
     /// state changed (including by sync) rather than risking deleting newer data.
     pub fn undo_last_grade(&self) -> Result<(String, bool)> {
         let tx = self.db.unchecked_transaction()?;
-        let row: Option<(String,bool,String,Option<String>,i64,i64,bool,i64)> = tx.query_row(
+        let row: Option<UndoRow> = tx.query_row(
             "SELECT card,reverse,event,old_schedule,old_due,old_reviews,reverse_existed,created FROM last_grade_undo WHERE id=1",
             [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get::<_,i64>(6)?!=0,r.get(7)?))).optional()?;
         let (card, reverse, event, schedule, due, reviews, existed, created) =
@@ -3074,6 +3169,29 @@ mod tests {
         assert!(score()?.unwrap() < (0, 100));
         grade(Rating::Again, false)?;
         assert!(score()?.is_none());
+        drop(lib);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+    #[test]
+    fn long_hesitation_lowers_good_and_easy_only_when_attentive() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("vt-hesitate-{}", std::process::id()));
+        let lib = Library::open(&root)?;
+        let t = |think_ms: u64| crate::timing::Timing { think_ms, active_ms: think_ms, ..Default::default() };
+        assert!(matches!(lib.hesitation(&t(20_000), Rating::Good)?, Some(Rating::Hard)));
+        assert!(matches!(lib.hesitation(&t(20_000), Rating::Easy)?, Some(Rating::Good)));
+        assert!(lib.hesitation(&t(5_000), Rating::Good)?.is_none());
+        assert!(lib.hesitation(&t(20_000), Rating::Again)?.is_none());
+        let away = crate::timing::Timing { focus_lost: true, ..t(40_000) };
+        assert!(lib.hesitation(&away, Rating::Good)?.is_none());
+        // Studying today starts a streak of one day.
+        assert_eq!(lib.answers_and_streak()?, (0, 0));
+        lib.toggle_study("know", "знать")?;
+        let card = lib.rows()?.into_iter().find(|e| e.word == "know").unwrap();
+        lib.grade(&card, Rating::Good, false)?;
+        assert_eq!(lib.answers_and_streak()?, (1, 1));
+        lib.set_local_setting("daily_goal", "40")?;
+        assert_eq!(lib.local_setting("daily_goal").as_deref(), Some("40"));
         drop(lib);
         std::fs::remove_dir_all(root)?;
         Ok(())

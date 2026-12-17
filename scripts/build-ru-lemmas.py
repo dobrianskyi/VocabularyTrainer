@@ -28,7 +28,7 @@ WORD = '[а-яё]+(?:-[а-яё]+)*'      # hyphenated words stay whole: севе
 # Meaning fields of the authored examples: words the highlighter must find.
 # Their paradigm is taken even when OpenCorpora only predicts it (термосумка).
 meanings = set()
-sources = ['authored-frequency-examples.tsv', 'lesson-examples.tsv', 'frequency-glosses.tsv', 'tense-examples.tsv']
+sources = ['authored-frequency-examples.tsv', 'lesson-examples.tsv', 'frequency-glosses.tsv', 'tense-examples.tsv', 'phrasal-examples.tsv']
 for path in [assets / name for name in sources if (assets / name).is_file()] + [Path(p) for p in sys.argv[1:]]:
     text = path.read_text(encoding='utf-8').lower()
     words.update(re.findall(WORD, text))

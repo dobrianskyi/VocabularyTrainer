@@ -168,7 +168,7 @@ impl Card {
                     if crate::word_hover::star_button(ui, saved).clicked() {
                         pick = Some(Pick { word: self.word.clone(), meaning: meaning.clone(), first: false });
                     }
-                    if crate::word_hover::first_button(ui, priority == Some(1)).clicked() {
+                    if saved && crate::word_hover::first_button(ui, priority == Some(1)).clicked() {
                         pick = Some(Pick { word: self.word.clone(), meaning: meaning.clone(), first: true });
                     }
                 });
@@ -231,6 +231,8 @@ pub struct View {
     hits: Vec<Hit>,
     selected: Option<String>,
     card: Option<Card>,
+    /// The phrasal-verb list: phrase, level, meaning.
+    phrasal: Vec<(String, String, String)>,
     /// Desktop only: the search field takes focus once when the page opens.
     #[cfg_attr(target_os = "android", allow(dead_code))]
     focused: bool,
@@ -373,6 +375,68 @@ impl View {
     }
 
     /// Returns the sense whose star or Study first button was pressed.
+    /// Show a word in the dictionary (from the phrasal-verb list).
+    pub fn open(&mut self, word: &str) {
+        self.query = word.to_owned();
+        self.searched = None;
+    }
+    /// The phrasal-verb list by level: tap a phrase to open it, the star and
+    /// the 1 add it to study. Returns a star/1 pick and a phrase to open.
+    pub fn phrasal_page(&mut self, ui: &mut Ui, lib: &Library) -> (Option<Pick>, Option<String>) {
+        if self.phrasal.is_empty() {
+            self.phrasal = lib
+                .dictionary_db()
+                .prepare("SELECT p.phrase,p.level,d.meaning FROM phrasal_verbs p JOIN dict_words d ON d.key=p.phrase ORDER BY p.rank")
+                .and_then(|mut s| {
+                    s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map(|rows| rows.flatten().collect())
+                })
+                .unwrap_or_default();
+        }
+        let (mut pick, mut open) = (None, None);
+        ui.weak(format!(
+            "{} common phrasal verbs (give up, find out, look forward to), each with examples. Tap one to see it in the dictionary.",
+            self.phrasal.len()
+        ));
+        egui::ScrollArea::vertical().id_salt("phrasal").auto_shrink([false, false]).show(ui, |ui| {
+            for level in ["a1", "a2", "b1", "b2", "c1"] {
+                let items: Vec<&(String, String, String)> = self.phrasal.iter().filter(|p| p.1 == level).collect();
+                if items.is_empty() {
+                    continue;
+                }
+                egui::CollapsingHeader::new(format!("{} · {}", level.to_uppercase(), items.len()))
+                    .id_salt(("phrasal-level", level))
+                    .default_open(level == "a1" || level == "a2")
+                    .show(ui, |ui| {
+                        for (phrase, _, meaning) in items {
+                            ui.horizontal(|ui| {
+                                if ui.link(RichText::new(phrase).size(17.).strong()).clicked() {
+                                    open = Some(phrase.clone());
+                                }
+                                ui.label(RichText::new(meaning).size(15.).color(ui.visuals().weak_text_color()));
+                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                    let priority: Option<i8> = lib
+                                        .db
+                                        .query_row(
+                                            "SELECT priority FROM cards WHERE word=? AND meaning=?",
+                                            rusqlite::params![normalize(phrase), normalize(meaning)],
+                                            |r| r.get(0),
+                                        )
+                                        .ok();
+                                    let saved = priority.is_some_and(|p| p >= 0);
+                                    if crate::word_hover::star_button(ui, saved).clicked() {
+                                        pick = Some(Pick { word: phrase.clone(), meaning: meaning.clone(), first: false });
+                                    }
+                                    if saved && crate::word_hover::first_button(ui, priority == Some(1)).clicked() {
+                                        pick = Some(Pick { word: phrase.clone(), meaning: meaning.clone(), first: true });
+                                    }
+                                });
+                            });
+                        }
+                    });
+            }
+        });
+        (pick, open)
+    }
     /// Start without grabbing the keyboard (other pages use it).
     pub fn settle(&mut self) {
         self.focused = true;

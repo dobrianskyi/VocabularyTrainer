@@ -18,6 +18,7 @@ Tables (all text is UTF-8):
   verb_forms(id, verb, past, participle, third, ing, note)   a verb may have two rows (lie)
   ru_lemmas(form, lemma)                    Russian form -> lemma, for highlighting
   tense_examples(id, word, pos, meaning, tense, en, ru, why, kind)
+  phrasal_verbs(rank, phrase, level)        the phrasal-verb list (examples are authored rows)
   dict_words(key, word, rank, meaning)      dictionary-page words: rank and first meaning
   ru_variants(id, word, meaning, text, tokens, rank), ru_search(key, variant)
                                             Russian search: each meaning variant under every form of its words
@@ -99,7 +100,9 @@ with tempfile.TemporaryDirectory() as tmp:
                    (row + [''] * (6 - len(row)) for _, row in rows(assets / 'verb-forms.tsv')))
     db.executemany('INSERT OR IGNORE INTO ru_lemmas VALUES(?,?)',
                    (row for _, row in rows(assets / 'ru-lemmas.tsv.gz', 2, packed=True)))
-    for source_path, source, fields in [(authored, 0, 5),
+    phrasal_examples = assets / 'phrasal-examples.tsv'
+    sources = [(authored, 0, 5)] + ([(phrasal_examples, 0, 5)] if phrasal_examples.is_file() and len(sys.argv) <= 2 else [])
+    for source_path, source, fields in sources + [
                                          (assets / 'lesson-examples.tsv', 1, 4),
                                          (assets / 'frequency-glosses.tsv', 2, 5)]:
         for n, row in rows(source_path, fields):
@@ -128,6 +131,14 @@ with tempfile.TemporaryDirectory() as tmp:
     for form, lemma in db.execute('SELECT form, lemma FROM ru_lemmas'):
         lemmas.setdefault(form, set()).add(lemma)
     rank = {w: r for r, w in db.execute('SELECT rank, word FROM frequency')}
+    # Phrasal verbs: their own list, ranked after the 20,000 words by level.
+    db.execute('CREATE TABLE phrasal_verbs (rank INTEGER PRIMARY KEY, phrase TEXT NOT NULL, level TEXT NOT NULL)')
+    phrasal_list = assets / 'phrasal-verbs.tsv'
+    if phrasal_list.is_file():
+        for i, line in enumerate(phrasal_list.read_text(encoding='utf-8').splitlines(), 1):
+            phrase, level = line.split('\t')[:2]
+            db.execute('INSERT INTO phrasal_verbs VALUES(?,?,?)', (i, phrase, level))
+            rank[phrase] = 20000 + i
     db.executescript('''
         CREATE TABLE dict_words (key TEXT PRIMARY KEY, word TEXT NOT NULL, rank INTEGER NOT NULL, meaning TEXT NOT NULL) WITHOUT ROWID;
         CREATE TABLE ru_variants (id INTEGER PRIMARY KEY, word TEXT NOT NULL, meaning TEXT NOT NULL, text TEXT NOT NULL,

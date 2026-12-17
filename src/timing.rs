@@ -22,6 +22,10 @@ pub struct Timing {
     pub focus_lost: bool,
     /// A pause without input was cut to IDLE_CAP.
     pub idle_capped: bool,
+    /// Good or Easy after unusually long thinking, counted one grade lower.
+    pub hesitant: bool,
+    /// The grade pressed, when `hesitant` changed it.
+    pub chosen: Option<String>,
 }
 
 impl Timing {
@@ -29,6 +33,7 @@ impl Timing {
         serde_json::json!({
             "think_ms": self.think_ms, "answer_ms": self.answer_ms, "active_ms": self.active_ms,
             "wall_ms": self.wall_ms, "focus_lost": self.focus_lost, "idle_capped": self.idle_capped,
+            "hesitant": self.hesitant, "chosen": self.chosen,
         })
     }
 }
@@ -108,6 +113,7 @@ impl AnswerClock {
             wall_ms: now.saturating_duration_since(self.shown).as_millis() as u64,
             focus_lost: self.focus_lost,
             idle_capped: self.idle_capped,
+            ..Default::default()
         }
     }
     pub fn finish(&mut self) -> Timing {

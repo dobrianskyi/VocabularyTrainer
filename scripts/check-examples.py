@@ -85,6 +85,25 @@ def en_matches(token, head):
     return head in set(en_candidates(token))
 
 
+def phrase_present(sentence, phrase):
+    """A multiword head (give up, look forward to) with its verb in any form: gave up, is looking forward to."""
+    words = phrase.split()
+    tokens = [norm(t) for t in en_tokens(sentence)]
+    for i in range(len(tokens) - len(words) + 1):
+        if en_matches(tokens[i], words[0]) and tokens[i + 1:i + len(words)] == words[1:]:
+            return True
+    return False
+
+
+# Phrasal verbs (assets/phrasal-verbs.tsv) are headwords of their own file.
+PHRASAL = {}
+if (ASSETS / 'phrasal-verbs.tsv').is_file():
+    for line in (ASSETS / 'phrasal-verbs.tsv').read_text(encoding='utf-8').splitlines():
+        cells = line.split('\t')
+        if len(cells) >= 2:
+            PHRASAL[cells[0]] = cells[1]
+
+
 def en_tokens(sentence):
     return re.findall(r"[A-Za-z][A-Za-z'’-]*", sentence)
 
@@ -186,7 +205,7 @@ def main():
         seen_rows.add(dup)
         if first_en != n:
             report('error', 'английская фраза повторяется у того же слова', n, f'{en} (первая в строке {first_en})')
-        if key not in ranks:
+        if key not in ranks and key not in PHRASAL:
             report('error', 'слова нет в english-frequency.txt', n, head)
         if pos not in PARTS:
             report('error', 'неизвестная часть речи', n, pos)
@@ -198,7 +217,7 @@ def main():
         if len(en.split()) > MAX_WORDS:
             report('error', f'английская фраза длиннее {MAX_WORDS} слов', n, en)
         if ' ' in key:
-            present = key in norm(en)
+            present = key in norm(en) or phrase_present(en, key)
         else:
             present = any(en_matches(w, key) for w in words)
         if not present:
@@ -212,6 +231,8 @@ def main():
         for i, w in enumerate(words):
             if ' ' not in key and en_matches(w, key):
                 continue
+            if ' ' in key and any(en_matches(w, part) for part in key.split()):
+                continue          # the words of a phrasal verb itself (doze off)
             if w[0].isupper() and w != 'I':
                 if i > 0 or en_rank(w) is None:
                     continue          # a name; not counted as vocabulary

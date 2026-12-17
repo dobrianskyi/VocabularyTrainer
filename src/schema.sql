@@ -125,3 +125,8 @@ CREATE TABLE IF NOT EXISTS example_turns (
     card TEXT PRIMARY KEY,
     turn INTEGER NOT NULL DEFAULT 0
 );
+-- Settings of this device only (text size, daily goal); not synced.
+CREATE TABLE IF NOT EXISTS local_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
