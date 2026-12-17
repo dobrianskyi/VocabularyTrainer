@@ -12,11 +12,16 @@ Tables (all text is UTF-8):
   senses(id, word, pos, meaning, ipa)       FreeDict/WikDict meanings, file order
   forms(form, lemma)                        explicit inflected forms
   pronunciation(word, ipa, ru)              IPA and a Russian-letter reading
-  frequency(rank, word)                     learner frequency list (1 = most frequent)
+  frequency(rank, word, level)              learner word list in Oxford order, CEFR level a1…c2
   frequency_aliases(form, base)             forms counted under a list headword
   glosses(id, word, pos, meaning, en, ru)   authored meanings of function words
   verb_forms(id, verb, past, participle, third, ing, note)   a verb may have two rows (lie)
   ru_lemmas(form, lemma)                    Russian form -> lemma, for highlighting
+  tense_examples(id, word, pos, meaning, tense, en, ru, why, kind)
+  dict_words(key, word, rank, meaning)      dictionary-page words: rank and first meaning
+  ru_variants(id, word, meaning, text, tokens, rank), ru_search(key, variant)
+                                            Russian search: each meaning variant under every form of its words
+                                            one sentence per key tense for a word's main meaning
   examples(id, word, pos, meaning, en, ru, source)
                                             source 0 authored, 1 lesson, 2 glosses
 Dictionary examples from Tatoeba/WordNet are not included: every example is an
@@ -55,13 +60,16 @@ with tempfile.TemporaryDirectory() as tmp:
             meaning TEXT NOT NULL, ipa TEXT NOT NULL);
         CREATE TABLE forms (form TEXT PRIMARY KEY, lemma TEXT NOT NULL) WITHOUT ROWID;
         CREATE TABLE pronunciation (word TEXT PRIMARY KEY, ipa TEXT NOT NULL, ru TEXT NOT NULL) WITHOUT ROWID;
-        CREATE TABLE frequency (rank INTEGER PRIMARY KEY, word TEXT NOT NULL UNIQUE);
+        CREATE TABLE frequency (rank INTEGER PRIMARY KEY, word TEXT NOT NULL UNIQUE, level TEXT NOT NULL);
         CREATE TABLE frequency_aliases (form TEXT PRIMARY KEY, base TEXT NOT NULL) WITHOUT ROWID;
         CREATE TABLE glosses (id INTEGER PRIMARY KEY, word TEXT NOT NULL, pos TEXT NOT NULL,
             meaning TEXT NOT NULL, en TEXT NOT NULL, ru TEXT NOT NULL);
         CREATE TABLE verb_forms (id INTEGER PRIMARY KEY, verb TEXT NOT NULL, past TEXT NOT NULL,
             participle TEXT NOT NULL, third TEXT NOT NULL, ing TEXT NOT NULL, note TEXT NOT NULL);
         CREATE TABLE ru_lemmas (form TEXT NOT NULL, lemma TEXT NOT NULL, PRIMARY KEY(form, lemma)) WITHOUT ROWID;
+        CREATE TABLE tense_examples (id INTEGER PRIMARY KEY, word TEXT NOT NULL, pos TEXT NOT NULL,
+            meaning TEXT NOT NULL, tense TEXT NOT NULL, en TEXT NOT NULL, ru TEXT NOT NULL, why TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK(kind IN ('statement','negative','question')));
         CREATE TABLE examples (id INTEGER PRIMARY KEY, word TEXT NOT NULL, pos TEXT NOT NULL,
             meaning TEXT NOT NULL, en TEXT NOT NULL, ru TEXT NOT NULL,
             source INTEGER NOT NULL CHECK(source IN (0,1,2)));
@@ -81,7 +89,8 @@ with tempfile.TemporaryDirectory() as tmp:
         ipa, _, ru = row[1].partition(' · ')
         db.execute('INSERT OR IGNORE INTO pronunciation VALUES(?,?,?)', (row[0], ipa, ru))
     words = (assets / 'english-frequency.txt').read_text(encoding='utf-8').split()
-    db.executemany('INSERT INTO frequency VALUES(?,?)', enumerate(words, 1))
+    levels = dict(line.split('\t') for line in (assets / 'frequency-levels.tsv').read_text(encoding='utf-8').splitlines())
+    db.executemany('INSERT INTO frequency VALUES(?,?,?)', ((i, w, levels[w]) for i, w in enumerate(words, 1)))
     db.executemany('INSERT INTO frequency_aliases VALUES(?,?)',
                    (row for _, row in rows(assets / 'frequency-verb-aliases.tsv', 2)))
     db.executemany('INSERT INTO glosses(word,pos,meaning,en,ru) VALUES(?,?,?,?,?)',
@@ -105,7 +114,47 @@ with tempfile.TemporaryDirectory() as tmp:
                     continue
             db.execute('INSERT INTO examples(word,pos,meaning,en,ru,source) VALUES(?,?,?,?,?,?)',
                        (word, pos, meaning, en, ru, source))
+    tense_file = assets / 'tense-examples.tsv'
+    if tense_file.is_file():
+        db.executemany('INSERT INTO tense_examples(word,pos,meaning,tense,en,ru,why,kind) VALUES(?,?,?,?,?,?,?,?)',
+                       (row[:7] + [row[7] if len(row) > 7 else 'statement'] for _, row in rows(tense_file)))
+    # Search tables of the dictionary page, built here so the app builds nothing
+    # in memory: every word with its rank and first meaning, and every Russian
+    # meaning variant with all dictionary forms of its words as keys.
+    import re as _re
+    def norm(s):
+        return ' '.join(s.lower().replace('ё', 'е').replace('’', "'").replace('\u0301', '').split())
+    lemmas = {}
+    for form, lemma in db.execute('SELECT form, lemma FROM ru_lemmas'):
+        lemmas.setdefault(form, set()).add(lemma)
+    rank = {w: r for r, w in db.execute('SELECT rank, word FROM frequency')}
     db.executescript('''
+        CREATE TABLE dict_words (key TEXT PRIMARY KEY, word TEXT NOT NULL, rank INTEGER NOT NULL, meaning TEXT NOT NULL) WITHOUT ROWID;
+        CREATE TABLE ru_variants (id INTEGER PRIMARY KEY, word TEXT NOT NULL, meaning TEXT NOT NULL, text TEXT NOT NULL,
+            tokens INTEGER NOT NULL, rank INTEGER NOT NULL);
+        CREATE TABLE ru_search (key TEXT NOT NULL, variant INTEGER NOT NULL, PRIMARY KEY(key, variant)) WITHOUT ROWID;
+    ''')
+    seen_meaning = set()
+    for word, pos, meaning in db.execute("SELECT word,pos,meaning FROM examples WHERE source IN (0,2) AND pos<>'artifact' ORDER BY source,id").fetchall():
+        key = norm(word)
+        r = rank.get(key, 99999)
+        db.execute('INSERT OR IGNORE INTO dict_words VALUES(?,?,?,?)', (key, word, r, meaning))
+        if (key, pos, meaning) in seen_meaning:
+            continue
+        seen_meaning.add((key, pos, meaning))
+        for variant in _re.split('[,;]', meaning):
+            text = norm(variant)
+            if not text:
+                continue
+            tokens = [t for t in _re.split(r'[^\w-]+', text) if t and not t.isdigit()]
+            cur = db.execute('INSERT INTO ru_variants(word,meaning,text,tokens,rank) VALUES(?,?,?,?,?)', (word, meaning, text, len(tokens), r))
+            vid = cur.lastrowid
+            for token in tokens:
+                for k in lemmas.get(token, set()) | {token}:
+                    db.execute('INSERT OR IGNORE INTO ru_search VALUES(?,?)', (k, vid))
+    db.executescript('''
+        CREATE INDEX dict_words_rank ON dict_words(rank);
+        CREATE INDEX tense_examples_word ON tense_examples(word COLLATE NOCASE);
         CREATE INDEX senses_word ON senses(word);
         CREATE INDEX examples_word ON examples(word COLLATE NOCASE, source, id);
         ANALYZE;

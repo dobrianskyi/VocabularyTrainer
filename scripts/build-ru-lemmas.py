@@ -28,13 +28,15 @@ WORD = '[а-яё]+(?:-[а-яё]+)*'      # hyphenated words stay whole: севе
 # Meaning fields of the authored examples: words the highlighter must find.
 # Their paradigm is taken even when OpenCorpora only predicts it (термосумка).
 meanings = set()
-for path in [assets / name for name in ['authored-frequency-examples.tsv', 'lesson-examples.tsv', 'frequency-glosses.tsv']] + [Path(p) for p in sys.argv[1:]]:
+sources = ['authored-frequency-examples.tsv', 'lesson-examples.tsv', 'frequency-glosses.tsv', 'tense-examples.tsv']
+for path in [assets / name for name in sources if (assets / name).is_file()] + [Path(p) for p in sys.argv[1:]]:
     text = path.read_text(encoding='utf-8').lower()
     words.update(re.findall(WORD, text))
     for line in text.splitlines():
         fields = line.split('\t')
         if len(fields) >= 4:
-            meanings.update(re.findall(WORD, fields[2] if len(fields) == 5 else fields[1]))
+            # Meaning column: 3rd in the 5- and 7-field files, 2nd in lesson-examples.
+            meanings.update(re.findall(WORD, fields[2] if len(fields) in (5, 7, 8) else fields[1]))
 words |= meanings
 morph = pymorphy3.MorphAnalyzer()
 pairs = set()

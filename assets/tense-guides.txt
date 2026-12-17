@@ -1,0 +1,163 @@
+# Tense guides shown when a tense name is tapped. One block per tense:
+# "## tag | English name | Russian name", then "key: text" lines (keys may repeat).
+# form: the three forms · use: when · stress: what it emphasises · markers: cue words
+# vs: how it differs from a neighbour · mistake: the typical Russian-speaker error · example: English | Russian
+
+## pres | Present Simple | Настоящее простое
+form: + I work. She works. (у he/she/it окончание -s)
+form: − I don't work. She doesn't work.
+form: ? Do you work? Does she work?
+use: Привычки и то, что повторяется: I drink coffee every morning.
+use: Факты и то, что верно всегда: Water boils at 100 degrees.
+use: Расписания: The train leaves at nine.
+use: Состояния — know, like, want, need, believe — почти всегда в этом времени, даже «прямо сейчас»: I know the answer.
+stress: Обычный порядок вещей, а не то, что происходит в эту минуту.
+markers: every day, usually, often, always, never, sometimes, on Mondays
+vs: Present Continuous — «прямо сейчас, временно»: I work in a bank (это моя работа); а I'm working from home this week (временно).
+vs: Present Perfect — связь прошлого с настоящим: I live here (факт); а I've lived here for ten years (сколько уже).
+mistake: Забывают -s: «He work» вместо He works. Ставят Continuous для привычки: «I'm going to the gym every day» вместо I go.
+example: I usually walk to work. | Обычно я хожу на работу пешком.
+example: She doesn't eat meat. | Она не ест мясо.
+example: Does the shop open at eight? | Магазин открывается в восемь?
+
+## past | Past Simple | Прошедшее простое
+form: + I worked. I went. (правильные глаголы -ed, неправильные — вторая форма)
+form: − I didn't work. I didn't go. (после didn't — начальная форма)
+form: ? Did you work? Did you go?
+use: Законченное действие в прошлом, когда важно «когда»: I saw him yesterday.
+use: Цепочка событий в рассказе: I got up, had breakfast and left.
+use: Прошлые привычки и состояния: I lived in Kyiv as a child.
+stress: Это было и закончилось; связи с «сейчас» нет.
+markers: yesterday, last week, two days ago, in 2010, when I was a child, then
+vs: Present Perfect — результат или опыт сейчас, без «когда»: I lost my keys yesterday (история); а I've lost my keys (и сейчас их нет).
+vs: Past Continuous — процесс в момент прошлого: I cooked dinner (сделал); а I was cooking dinner when you called (был в процессе).
+mistake: С yesterday, ago, last… ставят Present Perfect: «I have seen him yesterday» — так нельзя, только I saw him yesterday.
+example: We met at school. | Мы познакомились в школе.
+example: I didn't sleep last night. | Я не спал прошлой ночью.
+example: Did you call your mum? | Ты позвонил маме?
+
+## now | Present Continuous | Настоящее длительное (сейчас)
+form: + I'm working. She's working. They're working.
+form: − I'm not working. She isn't working.
+form: ? Are you working? Is she working?
+use: То, что идёт прямо в момент речи: Look, it's raining.
+use: Временное, «в эти дни»: I'm reading a great book this month.
+use: Изменения: Prices are going up.
+stress: Действие в процессе, незаконченное, временное.
+markers: now, right now, at the moment, look!, listen!, this week, these days
+vs: Present Simple — обычно, всегда: I drink tea (вообще); а I'm drinking tea (сейчас, в руке чашка).
+vs: Договорённость на будущее — та же форма, но со временем в будущем: I'm meeting Anna tomorrow.
+mistake: Ставят Continuous с глаголами состояния: «I'm knowing», «I'm wanting» — так не говорят: I know, I want.
+example: She's talking on the phone right now. | Она сейчас разговаривает по телефону.
+example: I'm not working today. | Я сегодня не работаю.
+example: What are you doing? | Что ты делаешь?
+
+## perfect | Present Perfect | Настоящее совершённое
+form: + I've worked. She's gone. (have/has + третья форма)
+form: − I haven't finished. She hasn't called.
+form: ? Have you finished? Has she called?
+use: Результат сейчас: I've lost my keys — их нет, не могу войти.
+use: Опыт за жизнь, без «когда»: I've been to London. Have you ever tried sushi?
+use: «Уже, ещё не, только что»: I've just eaten. She hasn't arrived yet.
+use: С for/since — сколько уже длится состояние: I've known him for ten years.
+stress: Связь прошлого с настоящим: важно не когда, а что из этого есть сейчас.
+markers: already, just, yet, ever, never, so far, recently, today, this week, for, since
+vs: Past Simple — назван момент или история закончена: I've seen this film (опыт); а I saw it last week (когда).
+vs: Present Perfect Continuous — подчёркивает процесс и длительность: I've painted the room (готово); а I've been painting all day (устал, процесс).
+mistake: В русском одно «я потерял». Ставят Past Simple там, где важен результат сейчас, и наоборот добавляют yesterday к Present Perfect. Правило: есть точное «когда» в прошлом — Past Simple.
+example: I've already done my homework. | Я уже сделал домашнее задание.
+example: She has never seen snow. | Она никогда не видела снег.
+example: Have you finished yet? | Ты уже закончил?
+
+## pastcont | Past Continuous | Прошедшее длительное
+form: + I was working. They were working.
+form: − I wasn't working. They weren't working.
+form: ? Were you working? Was she working?
+use: Процесс в конкретный момент прошлого: At eight I was having dinner.
+use: Фон, который прервало короткое событие: I was cooking when the phone rang.
+use: Два процесса одновременно: She was reading while he was watching TV.
+stress: Действие шло, было в середине; закончилось ли — неважно.
+markers: when, while, at that moment, at eight yesterday, all evening
+vs: Past Simple — законченное действие: I read a book (прочитал); а I was reading a book when you came (как раз читал).
+vs: Past Simple в паре: длинное фоновое действие — Continuous, короткое прерывающее — Simple: I was walking home when it started to rain.
+mistake: Пишут оба глагола в Continuous или оба в Simple: «I was walking when it was starting to rain». Фон — was walking, событие — started.
+example: I was sleeping when you called. | Я спал, когда ты позвонил.
+example: We weren't watching TV. | Мы не смотрели телевизор.
+example: What were you doing at ten? | Что ты делал в десять?
+
+## will | Future with will | Будущее с will
+form: + I'll help. She'll come. (will + начальная форма)
+form: − I won't tell anyone. (won't = will not)
+form: ? Will you help me?
+use: Решение прямо в момент речи: The phone is ringing — I'll get it.
+use: Обещания, предложения, просьбы: I'll call you tonight. Will you help me?
+use: Прогноз, мнение о будущем: I think it'll rain. You'll like this film.
+stress: Решаю или предсказываю сейчас, без готового плана.
+markers: I think, probably, maybe, I'm sure, tomorrow, soon, OK — I'll…
+vs: Be going to — план уже был: I'll buy some milk (решил сейчас); а I'm going to buy a car (давно решил).
+vs: Договорённость — Present Continuous: I'll see Anna (вообще увижу); а I'm seeing Anna at six (договорились).
+mistake: Ставят will для готовых планов: «I will visit my grandma on Saturday, we agreed» — естественнее I'm visiting my grandma on Saturday.
+example: I'll help you with the bags. | Я помогу тебе с сумками.
+example: Don't worry, I won't be late. | Не волнуйся, я не опоздаю.
+example: Will you come to my party? | Ты придёшь на мою вечеринку?
+
+## goingto | Be going to | Будущее с going to
+form: + I'm going to study. She's going to call.
+form: − I'm not going to stay.
+form: ? Are you going to buy it?
+use: Намерение, план, принятый заранее: I'm going to learn Spanish next year.
+use: Признаки, что вот-вот случится: Look at the clouds — it's going to rain.
+stress: Решение уже есть, или будущее видно по признакам сейчас.
+markers: собираюсь, планирую; look!, be careful!, next year, this summer
+vs: Will — решение в момент речи: I'm going to paint the kitchen (давно решил); а OK, I'll paint it (решил сейчас).
+vs: Present Continuous для договорённостей — уже назначено с людьми, временем: I'm going to see a doctor (намерен); а I'm seeing the doctor at five (записан).
+mistake: Пропускают be: «I going to call him» — нужно I'm going to call him.
+example: We're going to move next year. | Мы собираемся переехать в следующем году.
+example: Be careful, you're going to fall! | Осторожно, ты сейчас упадёшь!
+example: What are you going to do tonight? | Что ты собираешься делать вечером?
+
+## arrange | Present Continuous · arrangement | Настоящее длительное о будущем (договорённость)
+form: + I'm meeting Tom tomorrow. (как Present Continuous + время в будущем)
+form: − I'm not working on Friday.
+form: ? Are you coming to the party on Saturday?
+use: Личные договорённости с конкретным временем и людьми: I'm having dinner with Anna at seven.
+use: Уже купленные билеты, записи, встречи: We're flying to Rome on Monday.
+stress: Всё уже устроено и назначено, есть в календаре.
+markers: tomorrow, tonight, at six, on Friday, next week — время в будущем обязательно
+vs: Be going to — пока только намерение: I'm going to see a dentist (собираюсь); а I'm seeing the dentist at three (записан).
+vs: Will — решение или прогноз без договорённости: I'll call Tom (решил); а I'm calling Tom at noon (договорились созвониться).
+mistake: Говорят «I will meet Tom tomorrow» о назначенной встрече. Носитель скажет I'm meeting Tom tomorrow.
+example: I'm seeing the doctor on Monday. | В понедельник я иду к врачу.
+example: We're not going out tonight. | Сегодня вечером мы никуда не идём.
+example: What time are you leaving tomorrow? | Во сколько ты завтра уезжаешь?
+
+## pastperf | Past Perfect | Прошедшее совершённое
+form: + I had finished. She'd left. (had + третья форма)
+form: − I hadn't seen it before.
+form: ? Had you met him before?
+use: Действие раньше другого прошлого события: When we arrived, the train had left.
+use: Причина в прошлом для прошлого: I was tired because I hadn't slept.
+use: Опыт до момента в прошлом: I had never flown before that trip.
+stress: Порядок событий: «это случилось ещё до того».
+markers: already, before, by the time, after, until then, never… before
+vs: Past Simple — события по порядку: When we arrived, the train left (ушёл, когда пришли); а the train had left (ушёл раньше нас).
+vs: Present Perfect — то же «уже», но относительно сейчас: I've finished (уже, сейчас); а I had finished by six (уже, к шести вчера).
+mistake: Используют Past Perfect просто для «давно»: «I had been to Paris in 2010» — нужно I went to Paris in 2010. Past Perfect нужен только когда есть другое прошлое событие позже.
+example: I had already eaten when she called. | Я уже поел, когда она позвонила.
+example: She hadn't seen the sea before. | Она раньше не видела море.
+example: Had you finished before he came? | Ты закончил до того, как он пришёл?
+
+## perfcont | Present Perfect Continuous | Настоящее совершённое длительное
+form: + I've been waiting. She's been working.
+form: − I haven't been sleeping well.
+form: ? Have you been waiting long?
+use: Действие началось в прошлом и идёт до сих пор: I've been learning English for two years.
+use: Недавний процесс, следы видны сейчас: You're wet — have you been running?
+stress: Длительность и сам процесс, а не результат.
+markers: for an hour, since morning, all day, lately, recently, how long
+vs: Present Perfect — результат или количество: I've written three emails (готово три); а I've been writing emails all morning (процесс, весь день).
+vs: Present Continuous — только «сейчас», без «с каких пор»: I'm waiting (жду); а I've been waiting for an hour (жду уже час).
+mistake: В русском «я жду уже час» — настоящее время, поэтому говорят «I'm waiting for an hour». Нужно I've been waiting for an hour.
+example: I've been waiting for you since six. | Я жду тебя с шести.
+example: She hasn't been feeling well lately. | В последнее время она плохо себя чувствует.
+example: How long have you been living here? | Как долго ты здесь живёшь?
