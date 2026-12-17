@@ -882,8 +882,8 @@ impl App {
                             }
                         });
                     }
-                    if self.reveal {
-                        self.clock.reveal();
+                    if self.reveal && self.clock.reveal() {
+                        haptic(Haptic::Answer);
                     }
                     // On a phone: swipe left for Again, right for Good.
                     #[cfg(target_os = "android")]
@@ -904,6 +904,7 @@ impl App {
                         }
                     }
                     if let Some(chosen) = grade {
+                        haptic(Haptic::Grade);
                         let was_review = e.step >= 2 && e.reviews > 0;
                         let mut timing = self.clock.finish();
                         // Long hesitation before a Good/Easy brings the word back sooner.
@@ -1465,6 +1466,22 @@ impl eframe::App for App {
         }
         self.going_back = false;
     }
+}
+/// Light vibration on a phone: a softer tap when the answer appears, a click
+/// on a grade (button, key or swipe). Nothing on the desktop.
+#[derive(Clone, Copy)]
+enum Haptic {
+    Answer,
+    Grade,
+}
+fn haptic(kind: Haptic) {
+    #[cfg(target_os = "android")]
+    crate::mobile::haptic(match kind {
+        Haptic::Answer => 0,
+        Haptic::Grade => 1,
+    });
+    #[cfg(not(target_os = "android"))]
+    let _ = kind;
 }
 #[cfg(not(target_os = "android"))]
 fn main() -> Result<()> {

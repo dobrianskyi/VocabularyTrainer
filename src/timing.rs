@@ -93,14 +93,17 @@ impl AnswerClock {
         self.observe(Instant::now(), focused, activity);
     }
     /// Show answer was pressed; later calls for the same card change nothing.
-    pub fn reveal_at(&mut self, now: Instant) {
+    /// Returns true the first time.
+    pub fn reveal_at(&mut self, now: Instant) -> bool {
         if self.think.is_none() {
             self.credit(now);
             self.think = Some(self.active);
+            return true;
         }
+        false
     }
-    pub fn reveal(&mut self) {
-        self.reveal_at(Instant::now());
+    pub fn reveal(&mut self) -> bool {
+        self.reveal_at(Instant::now())
     }
     /// A grade was chosen.
     pub fn finish_at(&mut self, now: Instant) -> Timing {
